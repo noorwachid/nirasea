@@ -8594,7 +8594,7 @@ Nr_Int NrmM2x6Target1C5_CGen_countClassFields(NrM2x6Target1C5_CGen* Nr_self, NrM
 void NrmM2x6Target1C5_CGen_emitParamRetains(NrM2x6Target1C5_CGen* Nr_self, NrAM2x4Nira6Parser9FuncParam Nr_params, NrM2x6Target1C10_StringBuf* Nr_buf);
 void NrmM2x6Target1C5_CGen_emitStructImpl(NrM2x6Target1C5_CGen* Nr_self, Nr_String Nr_m, NrM2x6Target1C18_TypeRegistryEntry* Nr_e, NrM2x4Nira6Parser10StructDecl* Nr_st);
 void NrmM2x6Target1C5_CGen_emitStructCreator(NrM2x6Target1C5_CGen* Nr_self, NrT7xN5inner6StringN1m6StringN2stOM2x4Nira6Parser10StructDeclN2crOM2x4Nira6Parser10CreateDeclN7altName6StringN8skipBody4BoolN9splitMode4Bool Nr_opts);
-void NrmM2x6Target1C5_CGen_emitPropertyImpl(NrM2x6Target1C5_CGen* Nr_self, Nr_String Nr_inner, Nr_String Nr_ownerMangled, NrM2x4Nira6Parser12PropertyDecl* Nr_prop, Nr_Bool Nr_skipBody);
+void NrmM2x6Target1C5_CGen_emitPropertyImpl(NrM2x6Target1C5_CGen* Nr_self, Nr_String Nr_inner, Nr_String Nr_ownerMangled, NrM2x4Nira6Parser12PropertyDecl* Nr_prop, Nr_Bool Nr_skipBody, Nr_Bool Nr_isWeak);
 NrT2xN2ok4BoolN5cExpr6String NrmM2x6Target1C5_CGen_tryEmitConstScalarInit(NrM2x6Target1C5_CGen* Nr_self, NrM2x4Nira6Parser4Node* Nr_dv, NrM2x4Nira6Parser4Type* Nr_dt);
 void NrmM2x6Target1C5_CGen_emitTopLevelNode(NrM2x6Target1C5_CGen* Nr_self, NrM2x4Nira6Parser4Node* Nr_node, Nr_Bool Nr_isExternal);
 void NrmM2x6Target1C5_CGen_appendIndent(NrM2x6Target1C5_CGen* Nr_self, NrM2x6Target1C10_StringBuf* Nr_buf, Nr_Int Nr_indent);
@@ -72495,7 +72495,8 @@ void NrmM2x6Target1C5_CGen_emitAllTypeDefs(NrM2x6Target1C5_CGen* Nr_self) {
             Nrrr6String(Nr_parentPtr);
             Nr_parentPtr = Nry__rc_t626;
         }
-        Nr_String Nr_q = (Nr_splitMode ? (NrxConstString("", 0ULL)) : (NrxConstString("static ", 7ULL)));
+        Nr_Bool Nr_isMat = ((((NrM2x6Target1C18_TypeRegistryEntry*)Nr_e)->Nr_decl != NULL && NrxIsSubclass(((NrxObject*)((NrM2x6Target1C18_TypeRegistryEntry*)Nr_e)->Nr_decl)->type_info, &Nrti_NrM2x4Nira6Parser9ClassDecl)) && (NrAM2x4Nira6Parser4Type_count(((NrM2x4Nira6Parser9ClassDecl*)(((NrM2x4Nira6Parser9ClassDecl*)(((NrM2x6Target1C18_TypeRegistryEntry*)Nr_e)->Nr_decl))))->Nr_materializedTypeArgs) > 0LL));
+        Nr_String Nr_q = (Nr_splitMode ? (((Nr_isMat ? (NrxConstString("NRX_WEAK_DATA ", 14ULL)) : (NrxConstString("", 0ULL))))) : (NrxConstString("static ", 7ULL)));
         Nr_String Nry__rc_t627 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(Nr_q, NrxConstString("", 0ULL), false, false), NrxConstString("const NrxTypeInfo Nrti_", 23ULL), true, false), Nr_m, true, false), NrxConstString(" = { .parent = ", 15ULL), true, false), Nr_parentPtr, true, false), NrxConstString(" };\n", 4ULL), true, false);
         NrmM2x6Target1C10_StringBuf_append((NrM2x6Target1C10_StringBuf*)((NrM2x6Target1C5_CGen*)Nr_self)->Nr_outTypes, Nry__rc_t627);
         Nrrr6String(Nry__rc_t627);
@@ -74448,7 +74449,7 @@ void NrmM2x6Target1C5_CGen_emitClassImpl(NrM2x6Target1C5_CGen* Nr_self, Nr_Strin
         NrmM2x6Target1C10_StringBuf_append((NrM2x6Target1C10_StringBuf*)((NrM2x6Target1C5_CGen*)Nr_self)->Nr_outDecls, Nry__rc_t1053);
         Nrrr6String(Nry__rc_t1053);
     } else {
-        Nr_String Nr_dq = (Nr_splitMode ? (NrxConstString("", 0ULL)) : (NrxConstString("static ", 7ULL)));
+        Nr_String Nr_dq = (Nr_splitMode ? ((((NrAM2x4Nira6Parser4Type_count(((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_materializedTypeArgs) > 0LL) ? (NrxConstString("NRX_WEAK_FN ", 12ULL)) : (NrxConstString("", 0ULL))))) : (NrxConstString("static ", 7ULL)));
         Nr_String Nry__rc_t1054 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(Nr_dq, NrxConstString("", 0ULL), false, false), NrxConstString("void ", 5ULL), true, false), Nr_dName, true, false), NrxConstString("(NrxObject* _obj);\n", 19ULL), true, false);
         NrmM2x6Target1C10_StringBuf_append((NrM2x6Target1C10_StringBuf*)((NrM2x6Target1C5_CGen*)Nr_self)->Nr_outDecls, Nry__rc_t1054);
         Nrrr6String(Nry__rc_t1054);
@@ -74593,7 +74594,7 @@ void NrmM2x6Target1C5_CGen_emitClassImpl(NrM2x6Target1C5_CGen* Nr_self, Nr_Strin
             Nrrr6String(Nr_fnName);
         } else {
             if ((Nr_mem != NULL && NrxIsSubclass(((NrxObject*)Nr_mem)->type_info, &Nrti_NrM2x4Nira6Parser12PropertyDecl))) {
-                NrmM2x6Target1C5_CGen_emitPropertyImpl((NrM2x6Target1C5_CGen*)Nr_self, Nr_inner, Nr_m, ((NrM2x4Nira6Parser12PropertyDecl*)(Nr_mem)), Nr_skipBody);
+                NrmM2x6Target1C5_CGen_emitPropertyImpl((NrM2x6Target1C5_CGen*)Nr_self, Nr_inner, Nr_m, ((NrM2x4Nira6Parser12PropertyDecl*)(Nr_mem)), Nr_skipBody, (Nr_splitMode && (NrAM2x4Nira6Parser4Type_count(((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_materializedTypeArgs) > 0LL)));
             }
         }
         NrxRelease(Nr_mem);
@@ -75033,7 +75034,7 @@ void NrmM2x6Target1C5_CGen_emitStructImpl(NrM2x6Target1C5_CGen* Nr_self, Nr_Stri
             NrmM2x6Target1C10_StringBuf_append((NrM2x6Target1C10_StringBuf*)((NrM2x6Target1C5_CGen*)Nr_self)->Nr_outDecls, Nry__rc_t1138);
             Nrrr6String(Nry__rc_t1138);
         } else {
-            Nr_String Nr_dq = (Nr_splitMode ? (NrxConstString("", 0ULL)) : (NrxConstString("static ", 7ULL)));
+            Nr_String Nr_dq = (Nr_splitMode ? ((((NrAM2x4Nira6Parser4Type_count(((NrM2x4Nira6Parser10StructDecl*)Nr_st)->Nr_materializedTypeArgs) > 0LL) ? (NrxConstString("NRX_WEAK_FN ", 12ULL)) : (NrxConstString("", 0ULL))))) : (NrxConstString("static ", 7ULL)));
             Nr_String Nry__rc_t1139 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(Nr_dq, NrxConstString("", 0ULL), false, false), Nr_dSig, true, false), NrxConstString(";\n", 2ULL), true, false);
             NrmM2x6Target1C10_StringBuf_append((NrM2x6Target1C10_StringBuf*)((NrM2x6Target1C5_CGen*)Nr_self)->Nr_outDecls, Nry__rc_t1139);
             Nrrr6String(Nry__rc_t1139);
@@ -75114,7 +75115,7 @@ void NrmM2x6Target1C5_CGen_emitStructImpl(NrM2x6Target1C5_CGen* Nr_self, Nr_Stri
             Nrrr6String(Nr_fnName);
         } else {
             if ((Nr_mem != NULL && NrxIsSubclass(((NrxObject*)Nr_mem)->type_info, &Nrti_NrM2x4Nira6Parser12PropertyDecl))) {
-                NrmM2x6Target1C5_CGen_emitPropertyImpl((NrM2x6Target1C5_CGen*)Nr_self, Nr_inner, Nr_m, ((NrM2x4Nira6Parser12PropertyDecl*)(Nr_mem)), Nr_skipBody);
+                NrmM2x6Target1C5_CGen_emitPropertyImpl((NrM2x6Target1C5_CGen*)Nr_self, Nr_inner, Nr_m, ((NrM2x4Nira6Parser12PropertyDecl*)(Nr_mem)), Nr_skipBody, (Nr_splitMode && (NrAM2x4Nira6Parser4Type_count(((NrM2x4Nira6Parser10StructDecl*)Nr_st)->Nr_materializedTypeArgs) > 0LL)));
             }
         }
         NrxRelease(Nr_mem);
@@ -75274,11 +75275,12 @@ void NrmM2x6Target1C5_CGen_emitStructCreator(NrM2x6Target1C5_CGen* Nr_self, NrT7
     NrrrT7xN5inner6StringN1m6StringN2stOM2x4Nira6Parser10StructDeclN2crOM2x4Nira6Parser10CreateDeclN7altName6StringN8skipBody4BoolN9splitMode4Bool(Nr_opts);
 }
 
-void NrmM2x6Target1C5_CGen_emitPropertyImpl(NrM2x6Target1C5_CGen* Nr_self, Nr_String Nr_inner, Nr_String Nr_ownerMangled, NrM2x4Nira6Parser12PropertyDecl* Nr_prop, Nr_Bool Nr_skipBody) {
+void NrmM2x6Target1C5_CGen_emitPropertyImpl(NrM2x6Target1C5_CGen* Nr_self, Nr_String Nr_inner, Nr_String Nr_ownerMangled, NrM2x4Nira6Parser12PropertyDecl* Nr_prop, Nr_Bool Nr_skipBody, Nr_Bool Nr_isWeak) {
     Nr_inner = Nrra6String(Nr_inner);
     Nr_ownerMangled = Nrra6String(Nr_ownerMangled);
     Nr_prop = ((NrM2x4Nira6Parser12PropertyDecl*)NrxRetain(Nr_prop));
     NrM2x4Nira6Parser4Type* Nr_pt = ((((NrM2x4Nira6Parser4Node*)Nr_prop)->Nr_type != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser4Node*)Nr_prop)->Nr_type)))) : ((NrM2x4Nira6Parser4Type*)((((((NrM2x4Nira6Parser12PropertyDecl*)Nr_prop)->Nr_typeLiteral != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser12PropertyDecl*)Nr_prop)->Nr_typeLiteral)->Nr_type)))) : ((NrM2x4Nira6Parser4Type*)(NULL)))))));
+    Nr_String Nr_pq = (Nr_isWeak ? (NrxConstString("NRX_WEAK_FN ", 12ULL)) : (NrxConstString("", 0ULL)));
     NrM2x4Nira6Parser4Node* Nr_gb = ((NrM2x4Nira6Parser4Node*)NrxRetain(((NrM2x4Nira6Parser12PropertyDecl*)Nr_prop)->Nr_getterBody));
     if ((((NrM2x4Nira6Parser12PropertyDecl*)Nr_prop)->Nr_hasGetter && (Nr_gb != NULL))) {
         Nr_String Nr_gName = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxConstString("Nrpg", 4ULL), NrxConstString("", 0ULL), false, false), Nr_inner, true, false), NrxConstString("_", 1ULL), true, false), ((NrM2x4Nira6Parser12PropertyDecl*)Nr_prop)->Nr_symbol, true, false);
@@ -75291,10 +75293,10 @@ void NrmM2x6Target1C5_CGen_emitPropertyImpl(NrM2x6Target1C5_CGen* Nr_self, Nr_St
             NrmM2x6Target1C10_StringBuf_append((NrM2x6Target1C10_StringBuf*)((NrM2x6Target1C5_CGen*)Nr_self)->Nr_outDecls, Nry__rc_t1169);
             Nrrr6String(Nry__rc_t1169);
         } else {
-            Nr_String Nry__rc_t1170 = NrxStringConcat2(NrxStringConcat2(Nr_sig, NrxConstString("", 0ULL), false, false), NrxConstString(";\n", 2ULL), true, false);
+            Nr_String Nry__rc_t1170 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(Nr_pq, NrxConstString("", 0ULL), false, false), Nr_sig, true, false), NrxConstString(";\n", 2ULL), true, false);
             NrmM2x6Target1C10_StringBuf_append((NrM2x6Target1C10_StringBuf*)((NrM2x6Target1C5_CGen*)Nr_self)->Nr_outDecls, Nry__rc_t1170);
             Nrrr6String(Nry__rc_t1170);
-            Nr_String Nry__rc_t1171 = NrxStringConcat2(NrxStringConcat2(Nr_sig, NrxConstString("", 0ULL), false, false), NrxConstString(" {\n    (void)Nr_self;\n", 22ULL), true, false);
+            Nr_String Nry__rc_t1171 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(Nr_pq, NrxConstString("", 0ULL), false, false), Nr_sig, true, false), NrxConstString(" {\n    (void)Nr_self;\n", 22ULL), true, false);
             NrmM2x6Target1C10_StringBuf_append((NrM2x6Target1C10_StringBuf*)((NrM2x6Target1C5_CGen*)Nr_self)->Nr_outFuncs, Nry__rc_t1171);
             Nrrr6String(Nry__rc_t1171);
             NrM2x4Nira6Parser4Type* Nry__rc_t1172 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_retT));
@@ -75328,10 +75330,10 @@ void NrmM2x6Target1C5_CGen_emitPropertyImpl(NrM2x6Target1C5_CGen* Nr_self, Nr_St
             NrmM2x6Target1C10_StringBuf_append((NrM2x6Target1C10_StringBuf*)((NrM2x6Target1C5_CGen*)Nr_self)->Nr_outDecls, Nry__rc_t1177);
             Nrrr6String(Nry__rc_t1177);
         } else {
-            Nr_String Nry__rc_t1178 = NrxStringConcat2(NrxStringConcat2(Nr_sig, NrxConstString("", 0ULL), false, false), NrxConstString(";\n", 2ULL), true, false);
+            Nr_String Nry__rc_t1178 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(Nr_pq, NrxConstString("", 0ULL), false, false), Nr_sig, true, false), NrxConstString(";\n", 2ULL), true, false);
             NrmM2x6Target1C10_StringBuf_append((NrM2x6Target1C10_StringBuf*)((NrM2x6Target1C5_CGen*)Nr_self)->Nr_outDecls, Nry__rc_t1178);
             Nrrr6String(Nry__rc_t1178);
-            Nr_String Nry__rc_t1179 = NrxStringConcat2(NrxStringConcat2(Nr_sig, NrxConstString("", 0ULL), false, false), NrxConstString(" {\n    (void)Nr_self;\n    (void)Nr_value;\n", 42ULL), true, false);
+            Nr_String Nry__rc_t1179 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(Nr_pq, NrxConstString("", 0ULL), false, false), Nr_sig, true, false), NrxConstString(" {\n    (void)Nr_self;\n    (void)Nr_value;\n", 42ULL), true, false);
             NrmM2x6Target1C10_StringBuf_append((NrM2x6Target1C10_StringBuf*)((NrM2x6Target1C5_CGen*)Nr_self)->Nr_outFuncs, Nry__rc_t1179);
             Nrrr6String(Nry__rc_t1179);
             if (NrmM2x6Target1C5_CGen_isManagedType((NrM2x6Target1C5_CGen*)Nr_self, Nr_pt)) {
@@ -75370,6 +75372,7 @@ void NrmM2x6Target1C5_CGen_emitPropertyImpl(NrM2x6Target1C5_CGen* Nr_self, Nr_St
     }
     NrxRelease(Nr_sb);
     NrxRelease(Nr_gb);
+    Nrrr6String(Nr_pq);
     NrxRelease(Nr_pt);
     NrxRelease(Nr_prop);
     Nrrr6String(Nr_ownerMangled);
