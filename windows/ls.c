@@ -45,7 +45,6 @@ typedef struct Nr_Semaphore Nr_Semaphore;
 typedef struct Nr_WaitGroup Nr_WaitGroup;
 typedef struct Nr_Barrier Nr_Barrier;
 typedef struct NrxDynamicLibrary NrxDynamicLibrary;
-
 typedef struct NrxReflectType NrxReflectType;
 typedef struct NrxTypeInfo NrxTypeInfo;
 struct NrxTypeInfo {
@@ -187,12 +186,6 @@ static inline Nr_Bool NrxWeakIsAlive(NrxWeakRef w) {
     return w.ptr != NULL && NrxAtomicLoad(&w.ptr->strong_count) > 0;
 }
 
-typedef struct NrxRange {
-    Nr_Int start;
-    Nr_Int end;
-    Nr_Bool inclusive;
-} NrxRange;
-
 typedef struct NrxHeapString {
     uint64_t ref_count;
     uint64_t count;
@@ -266,30 +259,6 @@ typedef enum Nr_TaskStatus {
     Nr_TaskStatus_canceled = 4,
     Nr_TaskStatus_completed = 5
 } Nr_TaskStatus;
-
-static inline Nr_Int NrxFlagsCount8(uint8_t v) {
-    Nr_Int c = 0;
-    while (v) { v &= (uint8_t)(v - 1); c++; }
-    return c;
-}
-
-static inline Nr_Int NrxFlagsCount16(uint16_t v) {
-    Nr_Int c = 0;
-    while (v) { v &= (uint16_t)(v - 1); c++; }
-    return c;
-}
-
-static inline Nr_Int NrxFlagsCount32(uint32_t v) {
-    Nr_Int c = 0;
-    while (v) { v &= (v - 1); c++; }
-    return c;
-}
-
-static inline Nr_Int NrxFlagsCount64(uint64_t v) {
-    Nr_Int c = 0;
-    while (v) { v &= (v - 1); c++; }
-    return c;
-}
 
 static inline Nr_Int NrxStringCount(Nr_String s) {
     uint8_t mode = s.meta >> 6;
@@ -762,12 +731,6 @@ static inline Nr_Bool NrxStringEq(Nr_String a, Nr_String b) {
     return memcmp(NrxStringDataPtr(&a), NrxStringDataPtr(&b), (size_t)la) == 0;
 }
 
-static inline Nr_String NrxStringFromInt(Nr_Int v) {
-    char buf[64];
-    int len = snprintf(buf, sizeof(buf), "%" PRId64, v);
-    return NrxInlineString(buf, len > 0 ? (Nr_Int)len : 0);
-}
-
 static inline Nr_String NrxStringFromFloat(Nr_Float v) {
     char buf[64];
     int len = snprintf(buf, sizeof(buf), "%g", v);
@@ -781,6 +744,22 @@ static inline Nr_String NrxStringFromBool(Nr_Bool v) {
 static inline Nr_String NrxStringFromNull(Nr_Null v) {
     (void)v;
     return NrxConstString("null", 4);
+}
+
+static inline Nr_String NrxCToString(const uint8_t* ptr, Nr_Int len) {
+    if (!ptr || len <= 0) return NrxConstString("", 0);
+    return NrxInlineString((const char*)ptr, len);
+}
+
+static inline Nr_String NrxCFromCString(const uint8_t* ptr) {
+    if (!ptr) return NrxConstString("", 0);
+    return NrxString((const char*)ptr);
+}
+
+static inline Nr_String NrxStringFromInt(Nr_Int v) {
+    char buf[64];
+    int len = snprintf(buf, sizeof(buf), "%" PRId64, v);
+    return NrxInlineString(buf, len > 0 ? (Nr_Int)len : 0);
 }
 
 static inline Nr_String NrxStringConcat2(Nr_String a, Nr_String b, bool relA, bool relB) {
@@ -864,14 +843,6 @@ NRX_WEAK_FN int64_t NrxByteBufferCount(void* bb) {
     Nr_ByteBuffer* b = (Nr_ByteBuffer*)bb;
     return b ? (int64_t)b->Nr_count : 0;
 }
-static inline Nr_String NrxCToString(const uint8_t* ptr, Nr_Int len) {
-    if (!ptr || len <= 0) return NrxConstString("", 0);
-    return NrxInlineString((const char*)ptr, len);
-}
-static inline Nr_String NrxCFromCString(const uint8_t* ptr) {
-    if (!ptr) return NrxConstString("", 0);
-    return NrxString((const char*)ptr);
-}
 static inline Nr_ByteBuffer* NrxCToByteBuffer(const uint8_t* ptr, Nr_Int len) {
     if (!ptr || len <= 0) return Nrn_ByteBuffer(0);
     Nr_ByteBuffer* buf = Nrn_ByteBuffer(len);
@@ -880,582 +851,6 @@ static inline Nr_ByteBuffer* NrxCToByteBuffer(const uint8_t* ptr, Nr_Int len) {
 }
 static inline uint8_t* NrxCBufferPointer(Nr_ByteBuffer* buf) {
     return buf ? buf->items : NULL;
-}
-
-/* ---- Reflection Runtime ---- */
-typedef enum Nr_MirrorTypeKind {
-    Nr_MirrorTypeKind_int = 0,
-    Nr_MirrorTypeKind_float = 1,
-    Nr_MirrorTypeKind_bool = 2,
-    Nr_MirrorTypeKind_byte = 3,
-    Nr_MirrorTypeKind_string = 4,
-    Nr_MirrorTypeKind_struct = 5,
-    Nr_MirrorTypeKind_class = 6,
-    Nr_MirrorTypeKind_enum = 7,
-    Nr_MirrorTypeKind_interface = 8,
-    Nr_MirrorTypeKind_union = 9,
-    Nr_MirrorTypeKind_array = 10,
-    Nr_MirrorTypeKind_hashTable = 11,
-    Nr_MirrorTypeKind_tuple = 12,
-    Nr_MirrorTypeKind_optional = 13,
-    Nr_MirrorTypeKind_closure = 14,
-    Nr_MirrorTypeKind_void = 15,
-    Nr_MirrorTypeKind_null = 16,
-    Nr_MirrorTypeKind_unknown = 17
-} Nr_MirrorTypeKind;
-
-typedef struct NrxReflectParam {
-    const char* symbol;
-    const char* type_name;
-    Nr_Bool has_default;
-} NrxReflectParam;
-
-typedef struct NrxReflectField {
-    const char* symbol;
-    const char* type_name;
-    Nr_Int kind;
-    Nr_Bool is_public;
-    Nr_Bool is_property;
-    Nr_Bool is_read_only;
-    Nr_Any (*get_fn)(const void* instance_ptr);
-    Nr_Bool (*set_fn)(void* instance_ptr, Nr_Any val, Nr_Error** err);
-    Nr_Int attr_count;
-    Nr_Any (*attr_fn)(Nr_Int idx);
-} NrxReflectField;
-
-typedef struct NrxReflectMethod {
-    const char* symbol;
-    Nr_Bool is_public;
-    const char* return_type_name;
-    Nr_Int param_count;
-    const NrxReflectParam* params;
-    Nr_Any (*call_fn)(void* instance_ptr, const Nr_Any* args, Nr_Int argc, Nr_Error** err);
-    Nr_Int attr_count;
-    Nr_Any (*attr_fn)(Nr_Int idx);
-} NrxReflectMethod;
-
-typedef struct NrxReflectCreator {
-    const char* symbol;
-    Nr_Bool is_public;
-    Nr_Int param_count;
-    const NrxReflectParam* params;
-    Nr_Any (*create_fn)(const Nr_Any* args, Nr_Int argc, Nr_Error** err);
-    Nr_Int attr_count;
-    Nr_Any (*attr_fn)(Nr_Int idx);
-} NrxReflectCreator;
-
-typedef struct NrxReflectEnumCase {
-    const char* symbol;
-    Nr_Any (*value_fn)(void);
-    Nr_Int attr_count;
-    Nr_Any (*attr_fn)(Nr_Int idx);
-} NrxReflectEnumCase;
-
-struct NrxReflectType {
-    const char* symbol;
-    const char* full_name;
-    Nr_Int kind;
-    const NrxAnyType* any_type;
-    Nr_Int field_count;
-    const NrxReflectField* fields;
-    Nr_Int method_count;
-    const NrxReflectMethod* methods;
-    Nr_Int creator_count;
-    const NrxReflectCreator* creators;
-    Nr_Int enum_case_count;
-    const NrxReflectEnumCase* enum_cases;
-    Nr_Int attr_count;
-    Nr_Any (*attr_fn)(Nr_Int idx);
-};
-
-typedef struct NrxAnyArrayHeap {
-    uint64_t ref_count;
-    uint64_t count;
-    uint64_t capacity;
-    void* items;
-} NrxAnyArrayHeap;
-typedef struct NrxAnyArray { NrxAnyArrayHeap* heap; } NrxAnyArray;
-
-static inline NrxAnyArray NrxMakeAnyArray(uint64_t count, size_t elem_size) {
-    uint64_t cap = count < 4 ? 4 : count;
-    NrxAnyArrayHeap* h = (NrxAnyArrayHeap*)calloc(1, sizeof(NrxAnyArrayHeap) + (size_t)cap * elem_size);
-    h->ref_count = 1;
-    h->count = count;
-    h->capacity = cap;
-    h->items = (void*)(h + 1);
-    NrxAnyArray arr; arr.heap = h; return arr;
-}
-
-typedef struct Nr_MirrorParam {
-    NrxObject _base;
-    Nr_String Nr_symbol;
-    Nr_String Nr_typeName;
-    Nr_Bool Nr_hasDefault;
-} Nr_MirrorParam;
-static void Nrd_MirrorParam(NrxObject* o) {
-    Nr_MirrorParam* p = (Nr_MirrorParam*)o;
-    Nrrr6String(p->Nr_symbol);
-    Nrrr6String(p->Nr_typeName);
-}
-
-typedef struct Nr_MirrorField {
-    NrxObject _base;
-    Nr_String Nr_symbol;
-    Nr_String Nr_typeName;
-    Nr_Int Nr_kind;
-    Nr_Bool Nr_isPublic;
-    Nr_Bool Nr_isProperty;
-    Nr_Bool Nr_isReadOnly;
-    NrxAnyArray Nr_attributes;
-    const NrxReflectField* _rf;
-} Nr_MirrorField;
-static void Nrd_MirrorField(NrxObject* o) {
-    Nr_MirrorField* f = (Nr_MirrorField*)o;
-    Nrrr6String(f->Nr_symbol);
-    Nrrr6String(f->Nr_typeName);
-    if (f->Nr_attributes.heap && NrxAtomicSub(&f->Nr_attributes.heap->ref_count, 1) == 0) {
-        Nr_Any* items = (Nr_Any*)f->Nr_attributes.heap->items;
-        for (uint64_t i = 0; i < f->Nr_attributes.heap->count; i++) Nrrr3Any(items[i]);
-        free(f->Nr_attributes.heap);
-    }
-}
-
-typedef struct Nr_MirrorMethod {
-    NrxObject _base;
-    Nr_String Nr_symbol;
-    Nr_Bool Nr_isPublic;
-    Nr_String Nr_returnTypeName;
-    NrxAnyArray Nr_params;
-    NrxAnyArray Nr_attributes;
-    const NrxReflectMethod* _rm;
-} Nr_MirrorMethod;
-static void Nrd_MirrorMethod(NrxObject* o) {
-    Nr_MirrorMethod* m = (Nr_MirrorMethod*)o;
-    Nrrr6String(m->Nr_symbol);
-    Nrrr6String(m->Nr_returnTypeName);
-    if (m->Nr_params.heap && NrxAtomicSub(&m->Nr_params.heap->ref_count, 1) == 0) {
-        Nr_MirrorParam** items = (Nr_MirrorParam**)m->Nr_params.heap->items;
-        for (uint64_t i = 0; i < m->Nr_params.heap->count; i++) NrxRelease((NrxObject*)items[i]);
-        free(m->Nr_params.heap);
-    }
-    if (m->Nr_attributes.heap && NrxAtomicSub(&m->Nr_attributes.heap->ref_count, 1) == 0) {
-        Nr_Any* items = (Nr_Any*)m->Nr_attributes.heap->items;
-        for (uint64_t i = 0; i < m->Nr_attributes.heap->count; i++) Nrrr3Any(items[i]);
-        free(m->Nr_attributes.heap);
-    }
-}
-
-typedef struct Nr_MirrorCreator {
-    NrxObject _base;
-    Nr_String Nr_symbol;
-    Nr_Bool Nr_isPublic;
-    NrxAnyArray Nr_params;
-    NrxAnyArray Nr_attributes;
-    const NrxReflectCreator* _rc;
-} Nr_MirrorCreator;
-static void Nrd_MirrorCreator(NrxObject* o) {
-    Nr_MirrorCreator* c = (Nr_MirrorCreator*)o;
-    Nrrr6String(c->Nr_symbol);
-    if (c->Nr_params.heap && NrxAtomicSub(&c->Nr_params.heap->ref_count, 1) == 0) {
-        Nr_MirrorParam** items = (Nr_MirrorParam**)c->Nr_params.heap->items;
-        for (uint64_t i = 0; i < c->Nr_params.heap->count; i++) NrxRelease((NrxObject*)items[i]);
-        free(c->Nr_params.heap);
-    }
-    if (c->Nr_attributes.heap && NrxAtomicSub(&c->Nr_attributes.heap->ref_count, 1) == 0) {
-        Nr_Any* items = (Nr_Any*)c->Nr_attributes.heap->items;
-        for (uint64_t i = 0; i < c->Nr_attributes.heap->count; i++) Nrrr3Any(items[i]);
-        free(c->Nr_attributes.heap);
-    }
-}
-
-typedef struct Nr_MirrorEnumCase {
-    NrxObject _base;
-    Nr_String Nr_symbol;
-    Nr_Any Nr_value;
-    NrxAnyArray Nr_attributes;
-} Nr_MirrorEnumCase;
-static void Nrd_MirrorEnumCase(NrxObject* o) {
-    Nr_MirrorEnumCase* ec = (Nr_MirrorEnumCase*)o;
-    Nrrr6String(ec->Nr_symbol);
-    Nrrr3Any(ec->Nr_value);
-    if (ec->Nr_attributes.heap && NrxAtomicSub(&ec->Nr_attributes.heap->ref_count, 1) == 0) {
-        Nr_Any* items = (Nr_Any*)ec->Nr_attributes.heap->items;
-        for (uint64_t i = 0; i < ec->Nr_attributes.heap->count; i++) Nrrr3Any(items[i]);
-        free(ec->Nr_attributes.heap);
-    }
-}
-
-typedef struct Nr_MirrorTypeInfo {
-    NrxObject _base;
-    Nr_String Nr_symbol;
-    Nr_String Nr_fullName;
-    Nr_Int Nr_kind;
-    NrxAnyArray Nr_fields;
-    NrxAnyArray Nr_methods;
-    NrxAnyArray Nr_creators;
-    NrxAnyArray Nr_enumCases;
-    NrxAnyArray Nr_attributes;
-    const NrxReflectType* _rt;
-} Nr_MirrorTypeInfo;
-static void Nrd_MirrorTypeInfo(NrxObject* o) {
-    Nr_MirrorTypeInfo* t = (Nr_MirrorTypeInfo*)o;
-    Nrrr6String(t->Nr_symbol);
-    Nrrr6String(t->Nr_fullName);
-    if (t->Nr_fields.heap && NrxAtomicSub(&t->Nr_fields.heap->ref_count, 1) == 0) {
-        Nr_MirrorField** items = (Nr_MirrorField**)t->Nr_fields.heap->items;
-        for (uint64_t i = 0; i < t->Nr_fields.heap->count; i++) NrxRelease((NrxObject*)items[i]);
-        free(t->Nr_fields.heap);
-    }
-    if (t->Nr_methods.heap && NrxAtomicSub(&t->Nr_methods.heap->ref_count, 1) == 0) {
-        Nr_MirrorMethod** items = (Nr_MirrorMethod**)t->Nr_methods.heap->items;
-        for (uint64_t i = 0; i < t->Nr_methods.heap->count; i++) NrxRelease((NrxObject*)items[i]);
-        free(t->Nr_methods.heap);
-    }
-    if (t->Nr_creators.heap && NrxAtomicSub(&t->Nr_creators.heap->ref_count, 1) == 0) {
-        Nr_MirrorCreator** items = (Nr_MirrorCreator**)t->Nr_creators.heap->items;
-        for (uint64_t i = 0; i < t->Nr_creators.heap->count; i++) NrxRelease((NrxObject*)items[i]);
-        free(t->Nr_creators.heap);
-    }
-    if (t->Nr_enumCases.heap && NrxAtomicSub(&t->Nr_enumCases.heap->ref_count, 1) == 0) {
-        Nr_MirrorEnumCase** items = (Nr_MirrorEnumCase**)t->Nr_enumCases.heap->items;
-        for (uint64_t i = 0; i < t->Nr_enumCases.heap->count; i++) NrxRelease((NrxObject*)items[i]);
-        free(t->Nr_enumCases.heap);
-    }
-    if (t->Nr_attributes.heap && NrxAtomicSub(&t->Nr_attributes.heap->ref_count, 1) == 0) {
-        Nr_Any* items = (Nr_Any*)t->Nr_attributes.heap->items;
-        for (uint64_t i = 0; i < t->Nr_attributes.heap->count; i++) Nrrr3Any(items[i]);
-        free(t->Nr_attributes.heap);
-    }
-}
-
-typedef struct Nr_MirrorValue Nr_MirrorValue;
-typedef struct Nr_MirrorValueField {
-    NrxObject _base;
-    Nr_String Nr_symbol;
-    Nr_String Nr_typeName;
-    Nr_Int Nr_kind;
-    Nr_Bool Nr_isPublic;
-    Nr_Bool Nr_isProperty;
-    Nr_Bool Nr_isReadOnly;
-    Nr_Any Nr_value;
-    NrxAnyArray Nr_attributes;
-    const NrxReflectField* _rf;
-    Nr_MirrorValue* _owner;
-} Nr_MirrorValueField;
-
-struct Nr_MirrorValue {
-    NrxObject _base;
-    Nr_MirrorTypeInfo* Nr_type;
-    Nr_Any Nr_value;
-    NrxAnyArray Nr_fields;
-    NrxAnyArray Nr_attributes;
-    const NrxReflectType* _rt;
-};
-
-static void Nrd_MirrorValueField(NrxObject* o) {
-    Nr_MirrorValueField* vf = (Nr_MirrorValueField*)o;
-    Nrrr6String(vf->Nr_symbol);
-    Nrrr6String(vf->Nr_typeName);
-    Nrrr3Any(vf->Nr_value);
-    if (vf->Nr_attributes.heap && NrxAtomicSub(&vf->Nr_attributes.heap->ref_count, 1) == 0) {
-        Nr_Any* items = (Nr_Any*)vf->Nr_attributes.heap->items;
-        for (uint64_t i = 0; i < vf->Nr_attributes.heap->count; i++) Nrrr3Any(items[i]);
-        free(vf->Nr_attributes.heap);
-    }
-}
-static void Nrd_MirrorValue(NrxObject* o) {
-    Nr_MirrorValue* mv = (Nr_MirrorValue*)o;
-    if (mv->Nr_type) NrxRelease((NrxObject*)mv->Nr_type);
-    Nrrr3Any(mv->Nr_value);
-    if (mv->Nr_fields.heap && NrxAtomicSub(&mv->Nr_fields.heap->ref_count, 1) == 0) {
-        Nr_MirrorValueField** items = (Nr_MirrorValueField**)mv->Nr_fields.heap->items;
-        for (uint64_t i = 0; i < mv->Nr_fields.heap->count; i++) {
-            items[i]->_owner = NULL;
-            NrxRelease((NrxObject*)items[i]);
-        }
-        free(mv->Nr_fields.heap);
-    }
-    if (mv->Nr_attributes.heap && NrxAtomicSub(&mv->Nr_attributes.heap->ref_count, 1) == 0) {
-        Nr_Any* items = (Nr_Any*)mv->Nr_attributes.heap->items;
-        for (uint64_t i = 0; i < mv->Nr_attributes.heap->count; i++) Nrrr3Any(items[i]);
-        free(mv->Nr_attributes.heap);
-    }
-}
-
-static inline void* NrxAnyInstancePtr(Nr_Any* a) {
-    if (!a || !a->tag) return NULL;
-    if (a->tag->class_info != NULL) return (void*)(uintptr_t)a->payload;
-    return a->tag->is_inline ? (void*)&a->payload : (void*)(uintptr_t)a->payload;
-}
-
-static inline NrxAnyArray NrxBuildAttrArray(Nr_Int count, Nr_Any (*fn)(Nr_Int)) {
-    NrxAnyArray arr = NrxMakeAnyArray((uint64_t)(count > 0 ? count : 0), sizeof(Nr_Any));
-    Nr_Any* items = (Nr_Any*)arr.heap->items;
-    for (Nr_Int i = 0; i < count; i++) items[i] = fn ? fn(i) : ((Nr_Any){0});
-    return arr;
-}
-
-static inline NrxAnyArray NrxBuildParamArray(Nr_Int count, const NrxReflectParam* params) {
-    NrxAnyArray arr = NrxMakeAnyArray((uint64_t)(count > 0 ? count : 0), sizeof(Nr_MirrorParam*));
-    Nr_MirrorParam** items = (Nr_MirrorParam**)arr.heap->items;
-    for (Nr_Int i = 0; i < count; i++) {
-        Nr_MirrorParam* p = (Nr_MirrorParam*)calloc(1, sizeof(Nr_MirrorParam));
-        p->_base.strong_count = 1; p->_base.weak_count = 1; p->_base.destroy_fn = Nrd_MirrorParam;
-        p->Nr_symbol = NrxString(params[i].symbol ? params[i].symbol : "");
-        p->Nr_typeName = NrxString(params[i].type_name ? params[i].type_name : "");
-        p->Nr_hasDefault = params[i].has_default;
-        items[i] = p;
-    }
-    return arr;
-}
-
-static Nr_MirrorTypeInfo* NrxMakeMirrorType(const NrxReflectType* rt) {
-    Nr_MirrorTypeInfo* t = (Nr_MirrorTypeInfo*)calloc(1, sizeof(Nr_MirrorTypeInfo));
-    t->_base.strong_count = 1; t->_base.weak_count = 1; t->_base.destroy_fn = Nrd_MirrorTypeInfo;
-    t->_rt = rt;
-    if (!rt) {
-        t->Nr_symbol = NrxConstString("Unknown", 7);
-        t->Nr_fullName = NrxConstString("Unknown", 7);
-        t->Nr_kind = 17;
-        t->Nr_fields = NrxMakeAnyArray(0, sizeof(Nr_MirrorField*));
-        t->Nr_methods = NrxMakeAnyArray(0, sizeof(Nr_MirrorMethod*));
-        t->Nr_creators = NrxMakeAnyArray(0, sizeof(Nr_MirrorCreator*));
-        t->Nr_enumCases = NrxMakeAnyArray(0, sizeof(Nr_MirrorEnumCase*));
-        t->Nr_attributes = NrxMakeAnyArray(0, sizeof(Nr_Any));
-        return t;
-    }
-    t->Nr_symbol = NrxString(rt->symbol ? rt->symbol : "");
-    t->Nr_fullName = NrxString(rt->full_name ? rt->full_name : "");
-    t->Nr_kind = rt->kind;
-    t->Nr_fields = NrxMakeAnyArray((uint64_t)rt->field_count, sizeof(Nr_MirrorField*));
-    Nr_MirrorField** fitems = (Nr_MirrorField**)t->Nr_fields.heap->items;
-    for (Nr_Int i = 0; i < rt->field_count; i++) {
-        Nr_MirrorField* f = (Nr_MirrorField*)calloc(1, sizeof(Nr_MirrorField));
-        f->_base.strong_count = 1; f->_base.weak_count = 1; f->_base.destroy_fn = Nrd_MirrorField;
-        f->Nr_symbol = NrxString(rt->fields[i].symbol);
-        f->Nr_typeName = NrxString(rt->fields[i].type_name);
-        f->Nr_kind = rt->fields[i].kind;
-        f->Nr_isPublic = rt->fields[i].is_public;
-        f->Nr_isProperty = rt->fields[i].is_property;
-        f->Nr_isReadOnly = rt->fields[i].is_read_only;
-        f->Nr_attributes = NrxBuildAttrArray(rt->fields[i].attr_count, rt->fields[i].attr_fn);
-        f->_rf = &rt->fields[i];
-        fitems[i] = f;
-    }
-    t->Nr_methods = NrxMakeAnyArray((uint64_t)rt->method_count, sizeof(Nr_MirrorMethod*));
-    Nr_MirrorMethod** mitems = (Nr_MirrorMethod**)t->Nr_methods.heap->items;
-    for (Nr_Int i = 0; i < rt->method_count; i++) {
-        Nr_MirrorMethod* m = (Nr_MirrorMethod*)calloc(1, sizeof(Nr_MirrorMethod));
-        m->_base.strong_count = 1; m->_base.weak_count = 1; m->_base.destroy_fn = Nrd_MirrorMethod;
-        m->Nr_symbol = NrxString(rt->methods[i].symbol);
-        m->Nr_isPublic = rt->methods[i].is_public;
-        m->Nr_returnTypeName = NrxString(rt->methods[i].return_type_name);
-        m->Nr_params = NrxBuildParamArray(rt->methods[i].param_count, rt->methods[i].params);
-        m->Nr_attributes = NrxBuildAttrArray(rt->methods[i].attr_count, rt->methods[i].attr_fn);
-        m->_rm = &rt->methods[i];
-        mitems[i] = m;
-    }
-    t->Nr_creators = NrxMakeAnyArray((uint64_t)rt->creator_count, sizeof(Nr_MirrorCreator*));
-    Nr_MirrorCreator** citems = (Nr_MirrorCreator**)t->Nr_creators.heap->items;
-    for (Nr_Int i = 0; i < rt->creator_count; i++) {
-        Nr_MirrorCreator* c = (Nr_MirrorCreator*)calloc(1, sizeof(Nr_MirrorCreator));
-        c->_base.strong_count = 1; c->_base.weak_count = 1; c->_base.destroy_fn = Nrd_MirrorCreator;
-        c->Nr_symbol = NrxString(rt->creators[i].symbol ? rt->creators[i].symbol : "");
-        c->Nr_isPublic = rt->creators[i].is_public;
-        c->Nr_params = NrxBuildParamArray(rt->creators[i].param_count, rt->creators[i].params);
-        c->Nr_attributes = NrxBuildAttrArray(rt->creators[i].attr_count, rt->creators[i].attr_fn);
-        c->_rc = &rt->creators[i];
-        citems[i] = c;
-    }
-    t->Nr_enumCases = NrxMakeAnyArray((uint64_t)rt->enum_case_count, sizeof(Nr_MirrorEnumCase*));
-    Nr_MirrorEnumCase** ecitems = (Nr_MirrorEnumCase**)t->Nr_enumCases.heap->items;
-    for (Nr_Int i = 0; i < rt->enum_case_count; i++) {
-        Nr_MirrorEnumCase* ec = (Nr_MirrorEnumCase*)calloc(1, sizeof(Nr_MirrorEnumCase));
-        ec->_base.strong_count = 1; ec->_base.weak_count = 1; ec->_base.destroy_fn = Nrd_MirrorEnumCase;
-        ec->Nr_symbol = NrxString(rt->enum_cases[i].symbol);
-        ec->Nr_value = rt->enum_cases[i].value_fn ? rt->enum_cases[i].value_fn() : ((Nr_Any){0});
-        ec->Nr_attributes = NrxBuildAttrArray(rt->enum_cases[i].attr_count, rt->enum_cases[i].attr_fn);
-        ecitems[i] = ec;
-    }
-    t->Nr_attributes = NrxBuildAttrArray(rt->attr_count, rt->attr_fn);
-    return t;
-}
-
-NRX_WEAK_DATA const NrxReflectType* const* NrxReflectRegistryPtr = NULL;
-NRX_WEAK_DATA Nr_Int NrxReflectRegistryCount = 0;
-static inline const NrxReflectType* NrxReflectFindByAnyTag(const NrxAnyType* tag) {
-    if (!tag || !NrxReflectRegistryPtr) return NULL;
-    for (Nr_Int i = 0; i < NrxReflectRegistryCount; i++) {
-        const NrxReflectType* rt = NrxReflectRegistryPtr[i];
-        if (rt && rt->any_type == tag) return rt;
-    }
-    return NULL;
-}
-
-static Nr_MirrorValue* Nrn_MirrorValue(Nr_Any val) {
-    Nr_MirrorValue* mv = (Nr_MirrorValue*)calloc(1, sizeof(Nr_MirrorValue));
-    mv->_base.strong_count = 1; mv->_base.weak_count = 1; mv->_base.destroy_fn = Nrd_MirrorValue;
-    mv->Nr_value = Nrra3Any(val);
-    const NrxReflectType* rt = (mv->Nr_value.tag && mv->Nr_value.tag->reflect) ? mv->Nr_value.tag->reflect : NULL;
-    if (!rt && mv->Nr_value.tag && mv->Nr_value.tag->class_info && mv->Nr_value.tag->class_info->reflect) {
-        rt = mv->Nr_value.tag->class_info->reflect;
-    }
-    if (!rt && mv->Nr_value.tag) {
-        rt = NrxReflectFindByAnyTag(mv->Nr_value.tag);
-    }
-    mv->_rt = rt;
-    mv->Nr_type = NrxMakeMirrorType(rt);
-    if (!rt) {
-        mv->Nr_fields = NrxMakeAnyArray(0, sizeof(Nr_MirrorValueField*));
-        mv->Nr_attributes = NrxMakeAnyArray(0, sizeof(Nr_Any));
-        return mv;
-    }
-    void* instPtr = NrxAnyInstancePtr(&mv->Nr_value);
-    mv->Nr_fields = NrxMakeAnyArray((uint64_t)rt->field_count, sizeof(Nr_MirrorValueField*));
-    Nr_MirrorValueField** vfitems = (Nr_MirrorValueField**)mv->Nr_fields.heap->items;
-    for (Nr_Int i = 0; i < rt->field_count; i++) {
-        Nr_MirrorValueField* vf = (Nr_MirrorValueField*)calloc(1, sizeof(Nr_MirrorValueField));
-        vf->_base.strong_count = 1; vf->_base.weak_count = 1; vf->_base.destroy_fn = Nrd_MirrorValueField;
-        vf->Nr_symbol = NrxString(rt->fields[i].symbol);
-        vf->Nr_typeName = NrxString(rt->fields[i].type_name);
-        vf->Nr_kind = rt->fields[i].kind;
-        vf->Nr_isPublic = rt->fields[i].is_public;
-        vf->Nr_isProperty = rt->fields[i].is_property;
-        vf->Nr_isReadOnly = rt->fields[i].is_read_only;
-        vf->Nr_value = (instPtr && rt->fields[i].get_fn) ? rt->fields[i].get_fn(instPtr) : ((Nr_Any){0});
-        vf->Nr_attributes = NrxBuildAttrArray(rt->fields[i].attr_count, rt->fields[i].attr_fn);
-        vf->_rf = &rt->fields[i];
-        vf->_owner = mv;
-        vfitems[i] = vf;
-    }
-    mv->Nr_attributes = NrxBuildAttrArray(rt->attr_count, rt->attr_fn);
-    return mv;
-}
-
-static Nr_MirrorField* NrxMirrorTypeField(Nr_MirrorTypeInfo* t, Nr_String name) {
-    if (!t || !t->Nr_fields.heap) return NULL;
-    Nr_MirrorField** items = (Nr_MirrorField**)t->Nr_fields.heap->items;
-    for (uint64_t i = 0; i < t->Nr_fields.heap->count; i++) {
-        if (NrxStringEq(items[i]->Nr_symbol, name)) {
-            NrxRetain((NrxObject*)items[i]);
-            return items[i];
-        }
-    }
-    return NULL;
-}
-static Nr_MirrorMethod* NrxMirrorTypeMethod(Nr_MirrorTypeInfo* t, Nr_String name) {
-    if (!t || !t->Nr_methods.heap) return NULL;
-    Nr_MirrorMethod** items = (Nr_MirrorMethod**)t->Nr_methods.heap->items;
-    for (uint64_t i = 0; i < t->Nr_methods.heap->count; i++) {
-        if (NrxStringEq(items[i]->Nr_symbol, name)) {
-            NrxRetain((NrxObject*)items[i]);
-            return items[i];
-        }
-    }
-    return NULL;
-}
-
-static Nr_Any NrxMirrorFieldGet(Nr_MirrorField* f, Nr_Any inst, Nr_Error** err) {
-    if (!f || !f->_rf || !f->_rf->get_fn) { *err = Nrn_Error(NrxString("cannot get field")); return ((Nr_Any){0}); }
-    void* ptr = NrxAnyInstancePtr(&inst);
-    if (!ptr) { *err = Nrn_Error(NrxString("null instance")); return ((Nr_Any){0}); }
-    return f->_rf->get_fn(ptr);
-}
-static void NrxMirrorFieldSet(Nr_MirrorField* f, Nr_Any inst, Nr_Any val, Nr_Error** err) {
-    if (!f || !f->_rf || !f->_rf->set_fn) { *err = Nrn_Error(NrxString("field is read-only")); return; }
-    void* ptr = NrxAnyInstancePtr(&inst);
-    if (!ptr) { *err = Nrn_Error(NrxString("null instance")); return; }
-    f->_rf->set_fn(ptr, val, err);
-}
-static void NrxMirrorValueFieldSet(Nr_MirrorValueField* vf, Nr_Any val, Nr_Error** err) {
-    if (!vf || !vf->_rf || !vf->_rf->set_fn) { *err = Nrn_Error(NrxString("field is read-only")); return; }
-    if (!vf->_owner) { *err = Nrn_Error(NrxString("detached MirrorValueField")); return; }
-    void* ptr = NrxAnyInstancePtr(&vf->_owner->Nr_value);
-    if (!ptr) { *err = Nrn_Error(NrxString("null instance")); return; }
-    if (vf->_rf->set_fn(ptr, val, err)) {
-        Nrrr3Any(vf->Nr_value);
-        vf->Nr_value = vf->_rf->get_fn ? vf->_rf->get_fn(ptr) : Nrra3Any(val);
-    }
-}
-static Nr_Any NrxMirrorValueGet(Nr_MirrorValue* mv, Nr_String name, Nr_Error** err) {
-    if (!mv || !mv->_rt) { *err = Nrn_Error(NrxString("no reflection info")); return ((Nr_Any){0}); }
-    void* ptr = NrxAnyInstancePtr(&mv->Nr_value);
-    for (Nr_Int i = 0; i < mv->_rt->field_count; i++) {
-        if (NrxStringEq(NrxString(mv->_rt->fields[i].symbol), name)) {
-            return mv->_rt->fields[i].get_fn(ptr);
-        }
-    }
-    *err = Nrn_Error(NrxString("unknown field")); return ((Nr_Any){0});
-}
-static void NrxMirrorValueSet(Nr_MirrorValue* mv, Nr_String name, Nr_Any val, Nr_Error** err) {
-    if (!mv || !mv->_rt) { *err = Nrn_Error(NrxString("no reflection info")); return; }
-    void* ptr = NrxAnyInstancePtr(&mv->Nr_value);
-    for (Nr_Int i = 0; i < mv->_rt->field_count; i++) {
-        if (NrxStringEq(NrxString(mv->_rt->fields[i].symbol), name)) {
-            if (!mv->_rt->fields[i].set_fn) { *err = Nrn_Error(NrxString("field is read-only")); return; }
-            if (mv->_rt->fields[i].set_fn(ptr, val, err) && mv->Nr_fields.heap) {
-                Nr_MirrorValueField** items = (Nr_MirrorValueField**)mv->Nr_fields.heap->items;
-                Nrrr3Any(items[i]->Nr_value);
-                items[i]->Nr_value = mv->_rt->fields[i].get_fn(ptr);
-            }
-            return;
-        }
-    }
-    *err = Nrn_Error(NrxString("unknown field"));
-}
-static Nr_Any NrxMirrorMethodCall(Nr_MirrorMethod* m, Nr_Any inst, NrxAnyArray args, Nr_Error** err) {
-    if (!m || !m->_rm || !m->_rm->call_fn) { *err = Nrn_Error(NrxString("cannot call method")); return ((Nr_Any){0}); }
-    void* ptr = NrxAnyInstancePtr(&inst);
-    if (!ptr) { *err = Nrn_Error(NrxString("null instance")); return ((Nr_Any){0}); }
-    const Nr_Any* argv = args.heap ? (const Nr_Any*)args.heap->items : NULL;
-    Nr_Int argc = args.heap ? (Nr_Int)args.heap->count : 0;
-    return m->_rm->call_fn(ptr, argv, argc, err);
-}
-static Nr_Any NrxMirrorValueCall(Nr_MirrorValue* mv, Nr_String name, NrxAnyArray args, Nr_Error** err) {
-    if (!mv || !mv->_rt) { *err = Nrn_Error(NrxString("no reflection info")); return ((Nr_Any){0}); }
-    void* ptr = NrxAnyInstancePtr(&mv->Nr_value);
-    const Nr_Any* argv = args.heap ? (const Nr_Any*)args.heap->items : NULL;
-    Nr_Int argc = args.heap ? (Nr_Int)args.heap->count : 0;
-    for (Nr_Int i = 0; i < mv->_rt->method_count; i++) {
-        if (NrxStringEq(NrxString(mv->_rt->methods[i].symbol), name)) {
-            return mv->_rt->methods[i].call_fn(ptr, argv, argc, err);
-        }
-    }
-    *err = Nrn_Error(NrxString("unknown method")); return ((Nr_Any){0});
-}
-static Nr_Any NrxMirrorCreatorCreate(Nr_MirrorCreator* c, NrxAnyArray args, Nr_Error** err) {
-    if (!c || !c->_rc || !c->_rc->create_fn) { *err = Nrn_Error(NrxString("cannot invoke creator")); return ((Nr_Any){0}); }
-    const Nr_Any* argv = args.heap ? (const Nr_Any*)args.heap->items : NULL;
-    Nr_Int argc = args.heap ? (Nr_Int)args.heap->count : 0;
-    return c->_rc->create_fn(argv, argc, err);
-}
-static Nr_Any NrxMirrorTypeCreate(Nr_MirrorTypeInfo* t, NrxAnyArray args, Nr_Error** err) {
-    if (!t || !t->_rt) { *err = Nrn_Error(NrxString("no reflection info")); return ((Nr_Any){0}); }
-    const Nr_Any* argv = args.heap ? (const Nr_Any*)args.heap->items : NULL;
-    Nr_Int argc = args.heap ? (Nr_Int)args.heap->count : 0;
-    for (Nr_Int i = 0; i < t->_rt->creator_count; i++) {
-        if (!t->_rt->creators[i].symbol || t->_rt->creators[i].symbol[0] == '\0') {
-            return t->_rt->creators[i].create_fn(argv, argc, err);
-        }
-    }
-    *err = Nrn_Error(NrxString("no default creator")); return ((Nr_Any){0});
-}
-
-static Nr_MirrorTypeInfo* NrxMirrorFindType(Nr_String name) {
-    if (!NrxReflectRegistryPtr) return NULL;
-    for (Nr_Int i = 0; i < NrxReflectRegistryCount; i++) {
-        const NrxReflectType* rt = NrxReflectRegistryPtr[i];
-        if (rt && (NrxStringEq(NrxString(rt->symbol), name) || NrxStringEq(NrxString(rt->full_name), name))) {
-            return NrxMakeMirrorType(rt);
-        }
-    }
-    return NULL;
-}
-static NrxAnyArray NrxMirrorAllTypes(void) {
-    NrxAnyArray arr = NrxMakeAnyArray((uint64_t)(NrxReflectRegistryCount > 0 ? NrxReflectRegistryCount : 0), sizeof(Nr_MirrorTypeInfo*));
-    Nr_MirrorTypeInfo** items = (Nr_MirrorTypeInfo**)arr.heap->items;
-    for (Nr_Int i = 0; i < NrxReflectRegistryCount; i++) items[i] = NrxMakeMirrorType(NrxReflectRegistryPtr[i]);
-    return arr;
 }
 
 typedef enum NrM1x2IO12KernelSignal {
@@ -4014,6 +3409,7 @@ struct NrM2x4Nira8Analyzer13PassTypeCheck {
     NrH6String4Bool Nr_checkingTopDecls;
     NrH6String4Bool Nr_invalidFlagsKeys;
     NrAM2x4Nira6Parser4Node Nr_knownNodes;
+    Nr_Bool Nr_skipBodies;
 };
 
 struct NrM2x4Nira8Analyzer22_CreateValidationState {
@@ -48809,54 +48205,67 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkFuncDecl(NrM2x4
     NrM2x4Nira6Parser4Type* Nry__rc_t3208 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_fnType));
     NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_fn)->Nr_type);
     ((NrM2x4Nira6Parser4Node*)Nr_fn)->Nr_type = Nry__rc_t3208;
+    NrM2x4Nira6Parser4Type* Nr_taskInner = NrmM2x4Nira8Analyzer13PassTypeCheck_unwrapTaskInnerType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_fnScope, ((NrM2x4Nira6Parser11ClosureType*)(((NrM2x4Nira6Parser11ClosureType*)Nr_fnType)))->Nr_returnType);
+    if ((Nr_taskInner != NULL)) {
+        Nr_Bool Nr_isVoidTask = ((Nr_taskInner != NULL && NrxIsSubclass(((NrxObject*)Nr_taskInner)->type_info, &Nrti_NrM2x4Nira6Parser8UnitType)) && NrxStringEq(((NrM2x4Nira6Parser8UnitType*)((NrM2x4Nira6Parser8UnitType*)(Nr_taskInner)))->Nr_symbol, NrxConstString("Void", 4ULL)));
+        if (Nr_isVoidTask) {
+            NrM2x4Nira6Parser8UnitType* Nry__rc_t3209 = NrnM2x4Nira6Parser8UnitType(NrxConstString("Task", 4ULL));
+            NrAM2x4Nira6Parser4Type Nry__rc_t3210 = NryMkarr_NryTmp771(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeBool)));
+            NrM2x4Nira6Parser11GenericType* Nry__rc_t3211 = NrnM2x4Nira6Parser11GenericType(((NrM2x4Nira6Parser4Type*)Nry__rc_t3209), Nry__rc_t3210);
+            NrmM2x4Nira8Analyzer13PassTypeCheck_ensureMaterializedType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_fnScope, ((NrM2x4Nira6Parser4Type*)Nry__rc_t3211), ((NrM2x4Nira6Parser4Node*)Nr_fn)->Nr_range);
+            NrxRelease(Nry__rc_t3211);
+            NrrrAM2x4Nira6Parser4Type(Nry__rc_t3210);
+            NrxRelease(Nry__rc_t3209);
+        }
+    }
+    if (((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_skipBodies) {
+        NrM2x4Nira6Parser4Node* Nry__rc_t3212 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_node));
+        NrxRelease(Nr_taskInner);
+        NrxRelease(Nr_fnType);
+        NrxRelease(Nr_fnScope);
+        NrxRelease(Nr_fn);
+        NrxRelease(Nr_node);
+        NrxRelease(Nr_scope);
+        return Nry__rc_t3212;
+    }
     NrM2x4Nira6Parser4Type* Nr_savedRet = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType));
     Nr_Bool Nr_savedThrow = ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentCanThrow;
     Nr_Bool Nr_savedInFn = ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_inFunction;
-    NrM2x4Nira6Parser4Type* Nry__rc_t3209 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser11ClosureType*)(((NrM2x4Nira6Parser11ClosureType*)Nr_fnType)))->Nr_returnType));
+    NrM2x4Nira6Parser4Type* Nry__rc_t3213 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser11ClosureType*)(((NrM2x4Nira6Parser11ClosureType*)Nr_fnType)))->Nr_returnType));
     NrxRelease(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType);
-    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType = Nry__rc_t3209;
+    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType = Nry__rc_t3213;
     ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentCanThrow = ((NrM2x4Nira6Parser8FuncDecl*)Nr_fn)->Nr_canThrow;
-    NrM2x4Nira6Parser4Type* Nr_taskInner = NrmM2x4Nira8Analyzer13PassTypeCheck_unwrapTaskInnerType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_fnScope, ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType);
     if ((Nr_taskInner != NULL)) {
         Nr_Bool Nr_isVoidTask = ((Nr_taskInner != NULL && NrxIsSubclass(((NrxObject*)Nr_taskInner)->type_info, &Nrti_NrM2x4Nira6Parser8UnitType)) && NrxStringEq(((NrM2x4Nira6Parser8UnitType*)((NrM2x4Nira6Parser8UnitType*)(Nr_taskInner)))->Nr_symbol, NrxConstString("Void", 4ULL)));
-        NrM2x4Nira6Parser4Type* Nry__rc_t3210 = (Nr_isVoidTask ? ((NrM2x4Nira6Parser4Type*)(NULL)) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_taskInner)))));
-        NrM2x4Nira6Parser4Type* Nry__rc_t3211 = ((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser9ErrorType(Nry__rc_t3210));
+        NrM2x4Nira6Parser4Type* Nry__rc_t3214 = (Nr_isVoidTask ? ((NrM2x4Nira6Parser4Type*)(NULL)) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_taskInner)))));
+        NrM2x4Nira6Parser4Type* Nry__rc_t3215 = ((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser9ErrorType(Nry__rc_t3214));
         NrxRelease(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType);
-        ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType = Nry__rc_t3211;
-        NrxRelease(Nry__rc_t3210);
+        ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType = Nry__rc_t3215;
+        NrxRelease(Nry__rc_t3214);
         ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentCanThrow = 1;
-        if (Nr_isVoidTask) {
-            NrM2x4Nira6Parser8UnitType* Nry__rc_t3212 = NrnM2x4Nira6Parser8UnitType(NrxConstString("Task", 4ULL));
-            NrAM2x4Nira6Parser4Type Nry__rc_t3213 = NryMkarr_NryTmp771(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeBool)));
-            NrM2x4Nira6Parser11GenericType* Nry__rc_t3214 = NrnM2x4Nira6Parser11GenericType(((NrM2x4Nira6Parser4Type*)Nry__rc_t3212), Nry__rc_t3213);
-            NrmM2x4Nira8Analyzer13PassTypeCheck_ensureMaterializedType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_fnScope, ((NrM2x4Nira6Parser4Type*)Nry__rc_t3214), ((NrM2x4Nira6Parser4Node*)Nr_fn)->Nr_range);
-            NrxRelease(Nry__rc_t3214);
-            NrrrAM2x4Nira6Parser4Type(Nry__rc_t3213);
-            NrxRelease(Nry__rc_t3212);
-        }
     }
     ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_inFunction = 1;
     NrM2x4Nira6Parser4Node* Nr_checkedBody = NrmM2x4Nira8Analyzer13PassTypeCheck_checkBlockWithScope((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_fnScope, ((NrM2x4Nira6Parser8FuncDecl*)Nr_fn)->Nr_body);
     if ((Nr_checkedBody != NULL)) {
-        NrM2x4Nira6Parser4Node* Nry__rc_t3215 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_checkedBody));
+        NrM2x4Nira6Parser4Node* Nry__rc_t3216 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_checkedBody));
         NrxRelease(((NrM2x4Nira6Parser8FuncDecl*)Nr_fn)->Nr_body);
-        ((NrM2x4Nira6Parser8FuncDecl*)Nr_fn)->Nr_body = Nry__rc_t3215;
+        ((NrM2x4Nira6Parser8FuncDecl*)Nr_fn)->Nr_body = Nry__rc_t3216;
     }
-    NrM2x4Nira6Parser4Type* Nry__rc_t3216 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_savedRet));
+    NrM2x4Nira6Parser4Type* Nry__rc_t3217 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_savedRet));
     NrxRelease(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType);
-    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType = Nry__rc_t3216;
+    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType = Nry__rc_t3217;
     ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentCanThrow = Nr_savedThrow;
     ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_inFunction = Nr_savedInFn;
-    NrM2x4Nira6Parser4Node* Nry__rc_t3217 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_node));
+    NrM2x4Nira6Parser4Node* Nry__rc_t3218 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_node));
     NrxRelease(Nr_checkedBody);
-    NrxRelease(Nr_taskInner);
     NrxRelease(Nr_savedRet);
+    NrxRelease(Nr_taskInner);
     NrxRelease(Nr_fnType);
     NrxRelease(Nr_fnScope);
     NrxRelease(Nr_fn);
     NrxRelease(Nr_node);
     NrxRelease(Nr_scope);
-    return Nry__rc_t3217;
+    return Nry__rc_t3218;
 }
 
 NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCreateDecl(NrM2x4Nira8Analyzer13PassTypeCheck* Nr_self, NrM2x4Nira8Analyzer5Scope* Nr_scope, NrM2x4Nira6Parser4Node* Nr_node) {
@@ -48864,8 +48273,8 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCreateDecl(NrM2
     Nr_node = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_node));
     NrM2x4Nira6Parser10CreateDecl* Nr_cr = ((NrM2x4Nira6Parser10CreateDecl*)((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_node)));
     NrM2x4Nira8Analyzer5Scope* Nr_crScope = NrnM2x4Nira8Analyzer5Scope(NrM2x4Nira8Analyzer9ScopeKind_function, Nr_scope);
-    NrAM2x4Nira6Parser9FuncParam Nry__rc_t3218 = NrraAM2x4Nira6Parser9FuncParam(((NrM2x4Nira6Parser10CreateDecl*)Nr_cr)->Nr_params);
-    NrAM2x4Nira6Parser9FuncParam NryTmp772 = Nry__rc_t3218;
+    NrAM2x4Nira6Parser9FuncParam Nry__rc_t3219 = NrraAM2x4Nira6Parser9FuncParam(((NrM2x4Nira6Parser10CreateDecl*)Nr_cr)->Nr_params);
+    NrAM2x4Nira6Parser9FuncParam NryTmp772 = Nry__rc_t3219;
     Nr_Int NryTmp773 = NrAM2x4Nira6Parser9FuncParam_count(NryTmp772);
     for (Nr_Int NryTmp774 = 0; NryTmp774 < NryTmp773; NryTmp774++) {
         NrM2x4Nira6Parser9FuncParam* Nr_p = ((NrM2x4Nira6Parser9FuncParam*)NrxRetain(NryTmp772.heap->items[NryTmp774]));
@@ -48873,62 +48282,70 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCreateDecl(NrM2
         if ((((NrM2x4Nira6Parser9FuncParam*)Nr_p)->Nr_typeLiteral != NULL)) {
             NrM2x4Nira6Parser4Type* Nr_cp = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9FuncParam*)Nr_p)->Nr_typeLiteral)->Nr_type, Nr_crScope);
             if ((Nr_cp != NULL)) {
-                NrM2x4Nira6Parser4Type* Nry__rc_t3219 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_cp));
+                NrM2x4Nira6Parser4Type* Nry__rc_t3220 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_cp));
                 NrxRelease(Nr_pt);
-                Nr_pt = Nry__rc_t3219;
+                Nr_pt = Nry__rc_t3220;
             }
-            NrM2x4Nira6Parser4Type* Nry__rc_t3220 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_pt));
+            NrM2x4Nira6Parser4Type* Nry__rc_t3221 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_pt));
             NrxRelease(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9FuncParam*)Nr_p)->Nr_typeLiteral)->Nr_type);
-            ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9FuncParam*)Nr_p)->Nr_typeLiteral)->Nr_type = Nry__rc_t3220;
+            ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9FuncParam*)Nr_p)->Nr_typeLiteral)->Nr_type = Nry__rc_t3221;
             NrmM2x4Nira8Analyzer13PassTypeCheck_ensureMaterializedType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_crScope, Nr_pt, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9FuncParam*)Nr_p)->Nr_typeLiteral)->Nr_range);
             NrxRelease(Nr_cp);
         }
         if ((((NrM2x4Nira6Parser9FuncParam*)Nr_p)->Nr_defaultValue != NULL)) {
-            NrM2x4Nira6Parser4Node* Nry__rc_t3221 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_crScope, ((NrM2x4Nira6Parser9FuncParam*)Nr_p)->Nr_defaultValue, Nr_pt);
+            NrM2x4Nira6Parser4Node* Nry__rc_t3222 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_crScope, ((NrM2x4Nira6Parser9FuncParam*)Nr_p)->Nr_defaultValue, Nr_pt);
             NrxRelease(((NrM2x4Nira6Parser9FuncParam*)Nr_p)->Nr_defaultValue);
-            ((NrM2x4Nira6Parser9FuncParam*)Nr_p)->Nr_defaultValue = Nry__rc_t3221;
+            ((NrM2x4Nira6Parser9FuncParam*)Nr_p)->Nr_defaultValue = Nry__rc_t3222;
         }
         NrM2x4Nira8Analyzer10SymbolInfo* Nr_ps = NrnM2x4Nira8Analyzer10SymbolInfo(((NrM2x4Nira6Parser9FuncParam*)Nr_p)->Nr_name, NrM2x4Nira8Analyzer10SymbolKind_param, ((NrM2x4Nira6Parser9FuncParam*)Nr_p)->Nr_range);
-        NrM2x4Nira6Parser4Type* Nry__rc_t3222 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_pt));
+        NrM2x4Nira6Parser4Type* Nry__rc_t3223 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_pt));
         NrxRelease(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ps)->Nr_type);
-        ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ps)->Nr_type = Nry__rc_t3222;
+        ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ps)->Nr_type = Nry__rc_t3223;
         NrmM2x4Nira8Analyzer5Scope_define((NrM2x4Nira8Analyzer5Scope*)Nr_crScope, Nr_ps);
         NrxRelease(Nr_ps);
         NrxRelease(Nr_pt);
         NrxRelease(Nr_p);
     }
-    NrrrAM2x4Nira6Parser9FuncParam(Nry__rc_t3218);
+    NrrrAM2x4Nira6Parser9FuncParam(Nry__rc_t3219);
+    if (((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_skipBodies) {
+        NrM2x4Nira6Parser4Node* Nry__rc_t3224 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_node));
+        NrxRelease(Nr_crScope);
+        NrxRelease(Nr_cr);
+        NrxRelease(Nr_node);
+        NrxRelease(Nr_scope);
+        return Nry__rc_t3224;
+    }
     NrM2x4Nira6Parser4Type* Nr_savedRet = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType));
     Nr_Bool Nr_savedThrow = ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentCanThrow;
     Nr_Bool Nr_savedInFn = ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_inFunction;
     Nr_Bool Nr_savedInCreate = ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_inCreateDecl;
-    NrM2x4Nira6Parser4Type* Nry__rc_t3223 = (((NrM2x4Nira6Parser10CreateDecl*)Nr_cr)->Nr_canThrow ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser9ErrorType(NULL)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeVoid)))));
+    NrM2x4Nira6Parser4Type* Nry__rc_t3225 = (((NrM2x4Nira6Parser10CreateDecl*)Nr_cr)->Nr_canThrow ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser9ErrorType(NULL)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeVoid)))));
     NrxRelease(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType);
-    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType = Nry__rc_t3223;
+    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType = Nry__rc_t3225;
     ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentCanThrow = ((NrM2x4Nira6Parser10CreateDecl*)Nr_cr)->Nr_canThrow;
     ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_inFunction = 1;
     ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_inCreateDecl = 1;
     NrM2x4Nira6Parser4Node* Nr_checkedBody = NrmM2x4Nira8Analyzer13PassTypeCheck_checkBlockWithScope((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_crScope, ((NrM2x4Nira6Parser10CreateDecl*)Nr_cr)->Nr_body);
     if ((Nr_checkedBody != NULL)) {
-        NrM2x4Nira6Parser4Node* Nry__rc_t3224 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_checkedBody));
+        NrM2x4Nira6Parser4Node* Nry__rc_t3226 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_checkedBody));
         NrxRelease(((NrM2x4Nira6Parser10CreateDecl*)Nr_cr)->Nr_body);
-        ((NrM2x4Nira6Parser10CreateDecl*)Nr_cr)->Nr_body = Nry__rc_t3224;
+        ((NrM2x4Nira6Parser10CreateDecl*)Nr_cr)->Nr_body = Nry__rc_t3226;
     }
     NrmM2x4Nira8Analyzer13PassTypeCheck_validateCreateDeclBody((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_cr);
-    NrM2x4Nira6Parser4Type* Nry__rc_t3225 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_savedRet));
+    NrM2x4Nira6Parser4Type* Nry__rc_t3227 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_savedRet));
     NrxRelease(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType);
-    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType = Nry__rc_t3225;
+    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType = Nry__rc_t3227;
     ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentCanThrow = Nr_savedThrow;
     ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_inFunction = Nr_savedInFn;
     ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_inCreateDecl = Nr_savedInCreate;
-    NrM2x4Nira6Parser4Node* Nry__rc_t3226 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_node));
+    NrM2x4Nira6Parser4Node* Nry__rc_t3228 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_node));
     NrxRelease(Nr_checkedBody);
     NrxRelease(Nr_savedRet);
     NrxRelease(Nr_crScope);
     NrxRelease(Nr_cr);
     NrxRelease(Nr_node);
     NrxRelease(Nr_scope);
-    return Nry__rc_t3226;
+    return Nry__rc_t3228;
 }
 
 void NrmM2x4Nira8Analyzer13PassTypeCheck_validateCreateDeclBody(NrM2x4Nira8Analyzer13PassTypeCheck* Nr_self, NrM2x4Nira6Parser10CreateDecl* Nr_cr) {
@@ -48953,9 +48370,9 @@ void NrmM2x4Nira8Analyzer13PassTypeCheck_validateCreateDeclBody(NrM2x4Nira8Analy
             NrxRelease(Nr_cr);
             return;
         }
-        NrAM2x4Nira6Parser4Node Nry__rc_t3227 = NrraAM2x4Nira6Parser4Node(((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_members);
+        NrAM2x4Nira6Parser4Node Nry__rc_t3229 = NrraAM2x4Nira6Parser4Node(((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_members);
         NrrrAM2x4Nira6Parser4Node(Nr_members);
-        Nr_members = Nry__rc_t3227;
+        Nr_members = Nry__rc_t3229;
         Nr_isDerivedClass = (((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_baseType != NULL);
         NrxRelease(Nr_cl);
     } else {
@@ -48968,9 +48385,9 @@ void NrmM2x4Nira8Analyzer13PassTypeCheck_validateCreateDeclBody(NrM2x4Nira8Analy
                 NrxRelease(Nr_cr);
                 return;
             }
-            NrAM2x4Nira6Parser4Node Nry__rc_t3228 = NrraAM2x4Nira6Parser4Node(((NrM2x4Nira6Parser10StructDecl*)Nr_st)->Nr_members);
+            NrAM2x4Nira6Parser4Node Nry__rc_t3230 = NrraAM2x4Nira6Parser4Node(((NrM2x4Nira6Parser10StructDecl*)Nr_st)->Nr_members);
             NrrrAM2x4Nira6Parser4Node(Nr_members);
-            Nr_members = Nry__rc_t3228;
+            Nr_members = Nry__rc_t3230;
             NrxRelease(Nr_st);
         } else {
             NrrrAM2x4Nira6Parser4Node(Nr_members);
@@ -48981,8 +48398,8 @@ void NrmM2x4Nira8Analyzer13PassTypeCheck_validateCreateDeclBody(NrM2x4Nira8Analy
     }
     NrH6String4Bool Nr_ownFields = ((NrH6String4Bool){ .heap = NULL });
     Nr_Bool Nr_hasBadFieldInit = 0;
-    NrAM2x4Nira6Parser4Node Nry__rc_t3229 = NrraAM2x4Nira6Parser4Node(Nr_members);
-    NrAM2x4Nira6Parser4Node NryTmp775 = Nry__rc_t3229;
+    NrAM2x4Nira6Parser4Node Nry__rc_t3231 = NrraAM2x4Nira6Parser4Node(Nr_members);
+    NrAM2x4Nira6Parser4Node NryTmp775 = Nry__rc_t3231;
     Nr_Int NryTmp776 = NrAM2x4Nira6Parser4Node_count(NryTmp775);
     for (Nr_Int NryTmp777 = 0; NryTmp777 < NryTmp776; NryTmp777++) {
         NrM2x4Nira6Parser4Node* Nr_m = ((NrM2x4Nira6Parser4Node*)NrxRetain(NryTmp775.heap->items[NryTmp777]));
@@ -48998,15 +48415,15 @@ void NrmM2x4Nira8Analyzer13PassTypeCheck_validateCreateDeclBody(NrM2x4Nira8Analy
         }
         NrxRelease(Nr_m);
     }
-    NrrrAM2x4Nira6Parser4Node(Nry__rc_t3229);
+    NrrrAM2x4Nira6Parser4Node(Nry__rc_t3231);
     NrH6String4Bool Nr_assignedFields = ((NrH6String4Bool){ .heap = NULL });
     Nr_Int Nr_baseCalls = 0LL;
     Nr_Bool Nr_hasOwnFieldInit = 0;
     NrM2x4Nira8Analyzer22_CreateValidationState* Nr_st = NrnM2x4Nira8Analyzer22_CreateValidationState(Nr_ownFields, Nr_assignedFields, Nr_baseCalls, Nr_hasOwnFieldInit, Nr_isDerivedClass);
     NrmM2x4Nira8Analyzer13PassTypeCheck_scanCreateNode((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, ((NrM2x4Nira6Parser10CreateDecl*)Nr_cr)->Nr_body, Nr_st);
     if ((!Nr_hasBadFieldInit)) {
-        NrAM2x4Nira6Parser4Node Nry__rc_t3230 = NrraAM2x4Nira6Parser4Node(Nr_members);
-        NrAM2x4Nira6Parser4Node NryTmp778 = Nry__rc_t3230;
+        NrAM2x4Nira6Parser4Node Nry__rc_t3232 = NrraAM2x4Nira6Parser4Node(Nr_members);
+        NrAM2x4Nira6Parser4Node NryTmp778 = Nry__rc_t3232;
         Nr_Int NryTmp779 = NrAM2x4Nira6Parser4Node_count(NryTmp778);
         for (Nr_Int NryTmp780 = 0; NryTmp780 < NryTmp779; NryTmp780++) {
             NrM2x4Nira6Parser4Node* Nr_m = ((NrM2x4Nira6Parser4Node*)NrxRetain(NryTmp778.heap->items[NryTmp780]));
@@ -49015,16 +48432,16 @@ void NrmM2x4Nira8Analyzer13PassTypeCheck_validateCreateDeclBody(NrM2x4Nira8Analy
                 NrM2x4Nira6Parser4Type* Nr_fdType = ((((NrM2x4Nira6Parser4Node*)Nr_fd)->Nr_type != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser4Node*)Nr_fd)->Nr_type)))) : ((NrM2x4Nira6Parser4Type*)((((((NrM2x4Nira6Parser4Decl*)Nr_fd)->Nr_typeLiteral != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser4Decl*)Nr_fd)->Nr_typeLiteral)->Nr_type)))) : ((NrM2x4Nira6Parser4Type*)(NULL)))))));
                 Nr_Bool Nr_isDefaultNullField = ((Nr_fdType != NULL) && ((NrmM2x4Nira8Analyzer15AnalyzerContext_isWeakRefType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_fdType) || NrmM2x4Nira8Analyzer15AnalyzerContext_isAnyType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_fdType))));
                 if ((((!((NrM2x4Nira6Parser4Node*)Nr_fd)->Nr_isGenerated) && (!Nr_isDefaultNullField)) && (!NrH6String4Bool_has(((NrM2x4Nira8Analyzer22_CreateValidationState*)Nr_st)->Nr_assignedFields, ((NrM2x4Nira6Parser4Decl*)Nr_fd)->Nr_symbol)))) {
-                    Nr_String Nry__rc_t3231 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxConstString("field '", 7ULL), NrxConstString("", 0ULL), false, false), ((NrM2x4Nira6Parser4Decl*)Nr_fd)->Nr_symbol, true, false), NrxConstString("' must be initialized in 'create'", 33ULL), true, false);
-                    NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_cr)->Nr_range, Nry__rc_t3231);
-                    Nrrr6String(Nry__rc_t3231);
+                    Nr_String Nry__rc_t3233 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxConstString("field '", 7ULL), NrxConstString("", 0ULL), false, false), ((NrM2x4Nira6Parser4Decl*)Nr_fd)->Nr_symbol, true, false), NrxConstString("' must be initialized in 'create'", 33ULL), true, false);
+                    NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_cr)->Nr_range, Nry__rc_t3233);
+                    Nrrr6String(Nry__rc_t3233);
                 }
                 NrxRelease(Nr_fdType);
                 NrxRelease(Nr_fd);
             }
             NrxRelease(Nr_m);
         }
-        NrrrAM2x4Nira6Parser4Node(Nry__rc_t3230);
+        NrrrAM2x4Nira6Parser4Node(Nry__rc_t3232);
     }
     NrxRelease(Nr_st);
     NrrrH6String4Bool(Nr_assignedFields);
@@ -49054,9 +48471,9 @@ Nr_Bool NrmM2x4Nira8Analyzer13PassTypeCheck_isBaseCreatorCallNode(NrM2x4Nira8Ana
                 if ((((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_baseType != NULL)) {
                     NrM2x4Nira8Analyzer10SymbolInfo* Nr_bSym = NrmM2x4Nira8Analyzer15AnalyzerContext_resolveTypeSymbol((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_baseType)->Nr_type, ((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_rootScope);
                     if ((((Nr_bSym != NULL) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_bSym)->Nr_declNode != NULL)) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_bSym)->Nr_declNode != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_bSym)->Nr_declNode)->type_info, &Nrti_NrM2x4Nira6Parser9ClassDecl)))) {
-                        NrM2x4Nira6Parser10CreateDecl* Nry__rc_t3232 = NrmM2x4Nira8Analyzer13PassTypeCheck_findAltCreateInClass((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, ((NrM2x4Nira6Parser9ClassDecl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_bSym)->Nr_declNode)), ((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member, ((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_rootScope);
-                        if ((Nry__rc_t3232 != NULL)) {
-                            NrxRelease(Nry__rc_t3232);
+                        NrM2x4Nira6Parser10CreateDecl* Nry__rc_t3234 = NrmM2x4Nira8Analyzer13PassTypeCheck_findAltCreateInClass((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, ((NrM2x4Nira6Parser9ClassDecl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_bSym)->Nr_declNode)), ((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member, ((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_rootScope);
+                        if ((Nry__rc_t3234 != NULL)) {
+                            NrxRelease(Nry__rc_t3234);
                             NrxRelease(Nr_bSym);
                             NrxRelease(Nr_cl);
                             NrxRelease(Nr_ma);
@@ -49064,7 +48481,7 @@ Nr_Bool NrmM2x4Nira8Analyzer13PassTypeCheck_isBaseCreatorCallNode(NrM2x4Nira8Ana
                             NrxRelease(Nr_n);
                             return 1;
                         }
-                        NrxRelease(Nry__rc_t3232);
+                        NrxRelease(Nry__rc_t3234);
                     }
                     NrxRelease(Nr_bSym);
                 }
@@ -49087,15 +48504,15 @@ void NrmM2x4Nira8Analyzer13PassTypeCheck_scanCreateNode(NrM2x4Nira8Analyzer13Pas
         return;
     }
     if ((Nr_n != NULL && NrxIsSubclass(((NrxObject*)Nr_n)->type_info, &Nrti_NrM2x4Nira6Parser5Block))) {
-        NrAM2x4Nira6Parser4Node Nry__rc_t3233 = NrraAM2x4Nira6Parser4Node(((NrM2x4Nira6Parser5Block*)((NrM2x4Nira6Parser5Block*)(Nr_n)))->Nr_body);
-        NrAM2x4Nira6Parser4Node NryTmp781 = Nry__rc_t3233;
+        NrAM2x4Nira6Parser4Node Nry__rc_t3235 = NrraAM2x4Nira6Parser4Node(((NrM2x4Nira6Parser5Block*)((NrM2x4Nira6Parser5Block*)(Nr_n)))->Nr_body);
+        NrAM2x4Nira6Parser4Node NryTmp781 = Nry__rc_t3235;
         Nr_Int NryTmp782 = NrAM2x4Nira6Parser4Node_count(NryTmp781);
         for (Nr_Int NryTmp783 = 0; NryTmp783 < NryTmp782; NryTmp783++) {
             NrM2x4Nira6Parser4Node* Nr_s = ((NrM2x4Nira6Parser4Node*)NrxRetain(NryTmp781.heap->items[NryTmp783]));
             NrmM2x4Nira8Analyzer13PassTypeCheck_scanCreateNode((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_s, Nr_st);
             NrxRelease(Nr_s);
         }
-        NrrrAM2x4Nira6Parser4Node(Nry__rc_t3233);
+        NrrrAM2x4Nira6Parser4Node(Nry__rc_t3235);
         NrxRelease(Nr_st);
         NrxRelease(Nr_n);
         return;
@@ -49124,15 +48541,15 @@ void NrmM2x4Nira8Analyzer13PassTypeCheck_scanCreateNode(NrM2x4Nira8Analyzer13Pas
     }
     if ((Nr_n != NULL && NrxIsSubclass(((NrxObject*)Nr_n)->type_info, &Nrti_NrM2x4Nira6Parser6Switch))) {
         NrmM2x4Nira8Analyzer13PassTypeCheck_scanCreateNode((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, ((NrM2x4Nira6Parser6Switch*)((NrM2x4Nira6Parser6Switch*)(Nr_n)))->Nr_target, Nr_st);
-        NrAM2x4Nira6Parser10SwitchCase Nry__rc_t3234 = NrraAM2x4Nira6Parser10SwitchCase(((NrM2x4Nira6Parser6Switch*)((NrM2x4Nira6Parser6Switch*)(Nr_n)))->Nr_cases);
-        NrAM2x4Nira6Parser10SwitchCase NryTmp784 = Nry__rc_t3234;
+        NrAM2x4Nira6Parser10SwitchCase Nry__rc_t3236 = NrraAM2x4Nira6Parser10SwitchCase(((NrM2x4Nira6Parser6Switch*)((NrM2x4Nira6Parser6Switch*)(Nr_n)))->Nr_cases);
+        NrAM2x4Nira6Parser10SwitchCase NryTmp784 = Nry__rc_t3236;
         Nr_Int NryTmp785 = NrAM2x4Nira6Parser10SwitchCase_count(NryTmp784);
         for (Nr_Int NryTmp786 = 0; NryTmp786 < NryTmp785; NryTmp786++) {
             NrM2x4Nira6Parser10SwitchCase* Nr_c = ((NrM2x4Nira6Parser10SwitchCase*)NrxRetain(NryTmp784.heap->items[NryTmp786]));
             NrmM2x4Nira8Analyzer13PassTypeCheck_scanCreateNode((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, ((NrM2x4Nira6Parser10SwitchCase*)Nr_c)->Nr_body, Nr_st);
             NrxRelease(Nr_c);
         }
-        NrrrAM2x4Nira6Parser10SwitchCase(Nry__rc_t3234);
+        NrrrAM2x4Nira6Parser10SwitchCase(Nry__rc_t3236);
         NrxRelease(Nr_st);
         NrxRelease(Nr_n);
         return;
@@ -49154,16 +48571,16 @@ void NrmM2x4Nira8Analyzer13PassTypeCheck_scanCreateNode(NrM2x4Nira8Analyzer13Pas
         NrmM2x4Nira8Analyzer13PassTypeCheck_scanCreateNode((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, ((NrM2x4Nira6Parser6Assign*)Nr_asgn)->Nr_value, Nr_st);
         Nr_String Nr_targetName = NrxConstString("", 0ULL);
         if ((((NrM2x4Nira6Parser6Assign*)Nr_asgn)->Nr_target != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira6Parser6Assign*)Nr_asgn)->Nr_target)->type_info, &Nrti_NrM2x4Nira6Parser2ID))) {
-            Nr_String Nry__rc_t3235 = Nrra6String(((NrM2x4Nira6Parser2ID*)((NrM2x4Nira6Parser2ID*)(((NrM2x4Nira6Parser6Assign*)Nr_asgn)->Nr_target)))->Nr_symbol);
+            Nr_String Nry__rc_t3237 = Nrra6String(((NrM2x4Nira6Parser2ID*)((NrM2x4Nira6Parser2ID*)(((NrM2x4Nira6Parser6Assign*)Nr_asgn)->Nr_target)))->Nr_symbol);
             Nrrr6String(Nr_targetName);
-            Nr_targetName = Nry__rc_t3235;
+            Nr_targetName = Nry__rc_t3237;
         } else {
             if ((((NrM2x4Nira6Parser6Assign*)Nr_asgn)->Nr_target != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira6Parser6Assign*)Nr_asgn)->Nr_target)->type_info, &Nrti_NrM2x4Nira6Parser12MemberAccess))) {
                 NrM2x4Nira6Parser12MemberAccess* Nr_ma = ((NrM2x4Nira6Parser12MemberAccess*)NrxRetain(((NrM2x4Nira6Parser12MemberAccess*)(((NrM2x4Nira6Parser6Assign*)Nr_asgn)->Nr_target))));
                 if (((((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_target != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_target)->type_info, &Nrti_NrM2x4Nira6Parser2ID)) && NrxStringEq(((NrM2x4Nira6Parser2ID*)((NrM2x4Nira6Parser2ID*)(((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_target)))->Nr_symbol, NrxConstString("self", 4ULL)))) {
-                    Nr_String Nry__rc_t3236 = Nrra6String(((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member);
+                    Nr_String Nry__rc_t3238 = Nrra6String(((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member);
                     Nrrr6String(Nr_targetName);
-                    Nr_targetName = Nry__rc_t3236;
+                    Nr_targetName = Nry__rc_t3238;
                 }
                 NrxRelease(Nr_ma);
             }
@@ -49191,15 +48608,15 @@ void NrmM2x4Nira8Analyzer13PassTypeCheck_scanCreateNode(NrM2x4Nira8Analyzer13Pas
                 }
             }
         }
-        NrAM2x4Nira6Parser4Node Nry__rc_t3237 = NrraAM2x4Nira6Parser4Node(((NrM2x4Nira6Parser4Call*)((NrM2x4Nira6Parser4Call*)(Nr_n)))->Nr_args);
-        NrAM2x4Nira6Parser4Node NryTmp787 = Nry__rc_t3237;
+        NrAM2x4Nira6Parser4Node Nry__rc_t3239 = NrraAM2x4Nira6Parser4Node(((NrM2x4Nira6Parser4Call*)((NrM2x4Nira6Parser4Call*)(Nr_n)))->Nr_args);
+        NrAM2x4Nira6Parser4Node NryTmp787 = Nry__rc_t3239;
         Nr_Int NryTmp788 = NrAM2x4Nira6Parser4Node_count(NryTmp787);
         for (Nr_Int NryTmp789 = 0; NryTmp789 < NryTmp788; NryTmp789++) {
             NrM2x4Nira6Parser4Node* Nr_a = ((NrM2x4Nira6Parser4Node*)NrxRetain(NryTmp787.heap->items[NryTmp789]));
             NrmM2x4Nira8Analyzer13PassTypeCheck_scanCreateNode((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_a, Nr_st);
             NrxRelease(Nr_a);
         }
-        NrrrAM2x4Nira6Parser4Node(Nry__rc_t3237);
+        NrrrAM2x4Nira6Parser4Node(Nry__rc_t3239);
         NrxRelease(Nr_st);
         NrxRelease(Nr_n);
         return;
@@ -49224,33 +48641,39 @@ void NrmM2x4Nira8Analyzer13PassTypeCheck_scanCreateNode(NrM2x4Nira8Analyzer13Pas
 NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkDestroyDecl(NrM2x4Nira8Analyzer13PassTypeCheck* Nr_self, NrM2x4Nira8Analyzer5Scope* Nr_scope, NrM2x4Nira6Parser4Node* Nr_node) {
     Nr_scope = ((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_scope));
     Nr_node = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_node));
+    if (((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_skipBodies) {
+        NrM2x4Nira6Parser4Node* Nry__rc_t3240 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_node));
+        NrxRelease(Nr_node);
+        NrxRelease(Nr_scope);
+        return Nry__rc_t3240;
+    }
     NrM2x4Nira6Parser11DestroyDecl* Nr_ds = ((NrM2x4Nira6Parser11DestroyDecl*)((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_node)));
     NrM2x4Nira6Parser4Type* Nr_savedRet = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType));
     Nr_Bool Nr_savedThrow = ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentCanThrow;
     Nr_Bool Nr_savedInFn = ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_inFunction;
-    NrM2x4Nira6Parser4Type* Nry__rc_t3238 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeVoid));
+    NrM2x4Nira6Parser4Type* Nry__rc_t3241 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeVoid));
     NrxRelease(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType);
-    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType = Nry__rc_t3238;
+    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType = Nry__rc_t3241;
     ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentCanThrow = 0;
     ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_inFunction = 1;
     NrM2x4Nira6Parser4Node* Nr_checkedBody = NrmM2x4Nira8Analyzer13PassTypeCheck_checkBlock((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser11DestroyDecl*)Nr_ds)->Nr_body, NrM2x4Nira8Analyzer9ScopeKind_function);
     if ((Nr_checkedBody != NULL)) {
-        NrM2x4Nira6Parser4Node* Nry__rc_t3239 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_checkedBody));
+        NrM2x4Nira6Parser4Node* Nry__rc_t3242 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_checkedBody));
         NrxRelease(((NrM2x4Nira6Parser11DestroyDecl*)Nr_ds)->Nr_body);
-        ((NrM2x4Nira6Parser11DestroyDecl*)Nr_ds)->Nr_body = Nry__rc_t3239;
+        ((NrM2x4Nira6Parser11DestroyDecl*)Nr_ds)->Nr_body = Nry__rc_t3242;
     }
-    NrM2x4Nira6Parser4Type* Nry__rc_t3240 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_savedRet));
+    NrM2x4Nira6Parser4Type* Nry__rc_t3243 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_savedRet));
     NrxRelease(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType);
-    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType = Nry__rc_t3240;
+    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType = Nry__rc_t3243;
     ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentCanThrow = Nr_savedThrow;
     ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_inFunction = Nr_savedInFn;
-    NrM2x4Nira6Parser4Node* Nry__rc_t3241 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_node));
+    NrM2x4Nira6Parser4Node* Nry__rc_t3244 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_node));
     NrxRelease(Nr_checkedBody);
     NrxRelease(Nr_savedRet);
     NrxRelease(Nr_ds);
     NrxRelease(Nr_node);
     NrxRelease(Nr_scope);
-    return Nry__rc_t3241;
+    return Nry__rc_t3244;
 }
 
 NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkPropertyDecl(NrM2x4Nira8Analyzer13PassTypeCheck* Nr_self, NrM2x4Nira8Analyzer5Scope* Nr_scope, NrM2x4Nira6Parser4Node* Nr_node) {
@@ -49261,34 +48684,42 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkPropertyDecl(Nr
     if ((((NrM2x4Nira6Parser12PropertyDecl*)Nr_prop)->Nr_typeLiteral != NULL)) {
         NrM2x4Nira6Parser4Type* Nr_cp = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser12PropertyDecl*)Nr_prop)->Nr_typeLiteral)->Nr_type, Nr_scope);
         if ((Nr_cp != NULL)) {
-            NrM2x4Nira6Parser4Type* Nry__rc_t3242 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_cp));
+            NrM2x4Nira6Parser4Type* Nry__rc_t3245 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_cp));
             NrxRelease(Nr_propType);
-            Nr_propType = Nry__rc_t3242;
+            Nr_propType = Nry__rc_t3245;
         }
-        NrM2x4Nira6Parser4Type* Nry__rc_t3243 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_propType));
+        NrM2x4Nira6Parser4Type* Nry__rc_t3246 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_propType));
         NrxRelease(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser12PropertyDecl*)Nr_prop)->Nr_typeLiteral)->Nr_type);
-        ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser12PropertyDecl*)Nr_prop)->Nr_typeLiteral)->Nr_type = Nry__rc_t3243;
+        ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser12PropertyDecl*)Nr_prop)->Nr_typeLiteral)->Nr_type = Nry__rc_t3246;
         NrmM2x4Nira8Analyzer13PassTypeCheck_ensureMaterializedType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_propType, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser12PropertyDecl*)Nr_prop)->Nr_typeLiteral)->Nr_range);
         NrxRelease(Nr_cp);
     }
-    NrM2x4Nira6Parser4Type* Nry__rc_t3244 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_propType));
+    NrM2x4Nira6Parser4Type* Nry__rc_t3247 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_propType));
     NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_prop)->Nr_type);
-    ((NrM2x4Nira6Parser4Node*)Nr_prop)->Nr_type = Nry__rc_t3244;
+    ((NrM2x4Nira6Parser4Node*)Nr_prop)->Nr_type = Nry__rc_t3247;
+    if (((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_skipBodies) {
+        NrM2x4Nira6Parser4Node* Nry__rc_t3248 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_node));
+        NrxRelease(Nr_propType);
+        NrxRelease(Nr_prop);
+        NrxRelease(Nr_node);
+        NrxRelease(Nr_scope);
+        return Nry__rc_t3248;
+    }
     NrM2x4Nira6Parser4Type* Nr_savedRet = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType));
     Nr_Bool Nr_savedThrow = ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentCanThrow;
     Nr_Bool Nr_savedInFn = ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_inFunction;
     ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_inFunction = 1;
     if ((((NrM2x4Nira6Parser12PropertyDecl*)Nr_prop)->Nr_hasGetter && (((NrM2x4Nira6Parser12PropertyDecl*)Nr_prop)->Nr_getterBody != NULL))) {
-        NrM2x4Nira6Parser4Type* Nry__rc_t3245 = (((NrM2x4Nira6Parser12PropertyDecl*)Nr_prop)->Nr_getterCanThrow ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser9ErrorType(Nr_propType)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_propType)))));
+        NrM2x4Nira6Parser4Type* Nry__rc_t3249 = (((NrM2x4Nira6Parser12PropertyDecl*)Nr_prop)->Nr_getterCanThrow ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser9ErrorType(Nr_propType)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_propType)))));
         NrxRelease(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType);
-        ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType = Nry__rc_t3245;
+        ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType = Nry__rc_t3249;
         ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentCanThrow = ((NrM2x4Nira6Parser12PropertyDecl*)Nr_prop)->Nr_getterCanThrow;
         NrM2x4Nira6Parser4Node* Nr_gb = ((NrM2x4Nira6Parser4Node*)NrxRetain(((NrM2x4Nira6Parser12PropertyDecl*)Nr_prop)->Nr_getterBody));
         NrM2x4Nira6Parser4Node* Nr_cgb = NrmM2x4Nira8Analyzer13PassTypeCheck_checkBlock((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_gb, NrM2x4Nira8Analyzer9ScopeKind_function);
         if ((Nr_cgb != NULL)) {
-            NrM2x4Nira6Parser4Node* Nry__rc_t3246 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_cgb));
+            NrM2x4Nira6Parser4Node* Nry__rc_t3250 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_cgb));
             NrxRelease(((NrM2x4Nira6Parser12PropertyDecl*)Nr_prop)->Nr_getterBody);
-            ((NrM2x4Nira6Parser12PropertyDecl*)Nr_prop)->Nr_getterBody = Nry__rc_t3246;
+            ((NrM2x4Nira6Parser12PropertyDecl*)Nr_prop)->Nr_getterBody = Nry__rc_t3250;
         }
         NrxRelease(Nr_cgb);
         NrxRelease(Nr_gb);
@@ -49296,38 +48727,38 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkPropertyDecl(Nr
     if ((((NrM2x4Nira6Parser12PropertyDecl*)Nr_prop)->Nr_hasSetter && (((NrM2x4Nira6Parser12PropertyDecl*)Nr_prop)->Nr_setterBody != NULL))) {
         NrM2x4Nira8Analyzer5Scope* Nr_setScope = NrnM2x4Nira8Analyzer5Scope(NrM2x4Nira8Analyzer9ScopeKind_function, Nr_scope);
         NrM2x4Nira8Analyzer10SymbolInfo* Nr_valSym = NrnM2x4Nira8Analyzer10SymbolInfo(NrxConstString("value", 5ULL), NrM2x4Nira8Analyzer10SymbolKind_param, ((NrM2x4Nira6Parser4Node*)Nr_prop)->Nr_range);
-        NrM2x4Nira6Parser4Type* Nry__rc_t3247 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_propType));
+        NrM2x4Nira6Parser4Type* Nry__rc_t3251 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_propType));
         NrxRelease(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_valSym)->Nr_type);
-        ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_valSym)->Nr_type = Nry__rc_t3247;
+        ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_valSym)->Nr_type = Nry__rc_t3251;
         NrmM2x4Nira8Analyzer5Scope_define((NrM2x4Nira8Analyzer5Scope*)Nr_setScope, Nr_valSym);
-        NrM2x4Nira6Parser4Type* Nry__rc_t3248 = (((NrM2x4Nira6Parser12PropertyDecl*)Nr_prop)->Nr_setterCanThrow ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser9ErrorType(NULL)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeVoid)))));
+        NrM2x4Nira6Parser4Type* Nry__rc_t3252 = (((NrM2x4Nira6Parser12PropertyDecl*)Nr_prop)->Nr_setterCanThrow ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser9ErrorType(NULL)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeVoid)))));
         NrxRelease(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType);
-        ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType = Nry__rc_t3248;
+        ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType = Nry__rc_t3252;
         ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentCanThrow = ((NrM2x4Nira6Parser12PropertyDecl*)Nr_prop)->Nr_setterCanThrow;
         NrM2x4Nira6Parser4Node* Nr_sb = ((NrM2x4Nira6Parser4Node*)NrxRetain(((NrM2x4Nira6Parser12PropertyDecl*)Nr_prop)->Nr_setterBody));
         NrM2x4Nira6Parser4Node* Nr_csb = NrmM2x4Nira8Analyzer13PassTypeCheck_checkBlockWithScope((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_setScope, Nr_sb);
         if ((Nr_csb != NULL)) {
-            NrM2x4Nira6Parser4Node* Nry__rc_t3249 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_csb));
+            NrM2x4Nira6Parser4Node* Nry__rc_t3253 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_csb));
             NrxRelease(((NrM2x4Nira6Parser12PropertyDecl*)Nr_prop)->Nr_setterBody);
-            ((NrM2x4Nira6Parser12PropertyDecl*)Nr_prop)->Nr_setterBody = Nry__rc_t3249;
+            ((NrM2x4Nira6Parser12PropertyDecl*)Nr_prop)->Nr_setterBody = Nry__rc_t3253;
         }
         NrxRelease(Nr_csb);
         NrxRelease(Nr_sb);
         NrxRelease(Nr_valSym);
         NrxRelease(Nr_setScope);
     }
-    NrM2x4Nira6Parser4Type* Nry__rc_t3250 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_savedRet));
+    NrM2x4Nira6Parser4Type* Nry__rc_t3254 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_savedRet));
     NrxRelease(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType);
-    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType = Nry__rc_t3250;
+    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType = Nry__rc_t3254;
     ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentCanThrow = Nr_savedThrow;
     ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_inFunction = Nr_savedInFn;
-    NrM2x4Nira6Parser4Node* Nry__rc_t3251 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_node));
+    NrM2x4Nira6Parser4Node* Nry__rc_t3255 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_node));
     NrxRelease(Nr_savedRet);
     NrxRelease(Nr_propType);
     NrxRelease(Nr_prop);
     NrxRelease(Nr_node);
     NrxRelease(Nr_scope);
-    return Nry__rc_t3251;
+    return Nry__rc_t3255;
 }
 
 NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkClassDecl(NrM2x4Nira8Analyzer13PassTypeCheck* Nr_self, NrM2x4Nira8Analyzer5Scope* Nr_scope, NrM2x4Nira6Parser4Node* Nr_node) {
@@ -49335,19 +48766,19 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkClassDecl(NrM2x
     Nr_node = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_node));
     NrM2x4Nira6Parser9ClassDecl* Nr_cl = ((NrM2x4Nira6Parser9ClassDecl*)((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_node)));
     if ((NrA6String_count(((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_typeParams) > 0LL)) {
-        NrM2x4Nira6Parser4Node* Nry__rc_t3252 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_node));
+        NrM2x4Nira6Parser4Node* Nry__rc_t3256 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_node));
         NrxRelease(Nr_cl);
         NrxRelease(Nr_node);
         NrxRelease(Nr_scope);
-        return Nry__rc_t3252;
+        return Nry__rc_t3256;
     }
     NrM2x4Nira8Analyzer10SymbolInfo* Nr_sym = NrmM2x4Nira8Analyzer5Scope_lookupLocal((NrM2x4Nira8Analyzer5Scope*)Nr_scope, ((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_name);
-    NrM2x4Nira6Parser4Node* Nry__rc_t3253 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkClassDeclWithSym((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_node, Nr_sym);
+    NrM2x4Nira6Parser4Node* Nry__rc_t3257 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkClassDeclWithSym((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_node, Nr_sym);
     NrxRelease(Nr_sym);
     NrxRelease(Nr_cl);
     NrxRelease(Nr_node);
     NrxRelease(Nr_scope);
-    return Nry__rc_t3253;
+    return Nry__rc_t3257;
 }
 
 NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkClassDeclWithSym(NrM2x4Nira8Analyzer13PassTypeCheck* Nr_self, NrM2x4Nira8Analyzer5Scope* Nr_scope, NrM2x4Nira6Parser4Node* Nr_node, NrM2x4Nira8Analyzer10SymbolInfo* Nr_sym) {
@@ -49356,42 +48787,42 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkClassDeclWithSy
     Nr_sym = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(Nr_sym));
     NrM2x4Nira6Parser9ClassDecl* Nr_cl = ((NrM2x4Nira6Parser9ClassDecl*)((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_node)));
     if (((Nr_sym != NULL) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_type != NULL))) {
-        NrM2x4Nira6Parser4Type* Nry__rc_t3254 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_type));
+        NrM2x4Nira6Parser4Type* Nry__rc_t3258 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_type));
         NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_cl)->Nr_type);
-        ((NrM2x4Nira6Parser4Node*)Nr_cl)->Nr_type = Nry__rc_t3254;
+        ((NrM2x4Nira6Parser4Node*)Nr_cl)->Nr_type = Nry__rc_t3258;
     }
     NrM2x4Nira8Analyzer5Scope* Nr_typeScope = (((Nr_sym != NULL) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_memberScope != NULL)) ? ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_memberScope)))) : ((NrM2x4Nira8Analyzer5Scope*)(NrnM2x4Nira8Analyzer5Scope(NrM2x4Nira8Analyzer9ScopeKind_typeBody, Nr_scope))));
     if (((((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_baseType != NULL) && (((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_baseType)->Nr_type != NULL))) {
         NrM2x4Nira6Parser4Type* Nr_cbt = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_baseType)->Nr_type, Nr_scope);
         if ((Nr_cbt != NULL)) {
-            NrM2x4Nira6Parser4Type* Nry__rc_t3255 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_cbt));
+            NrM2x4Nira6Parser4Type* Nry__rc_t3259 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_cbt));
             NrxRelease(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_baseType)->Nr_type);
-            ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_baseType)->Nr_type = Nry__rc_t3255;
+            ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_baseType)->Nr_type = Nry__rc_t3259;
             NrmM2x4Nira8Analyzer13PassTypeCheck_ensureMaterializedType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_cbt, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_baseType)->Nr_range);
         }
         NrxRelease(Nr_cbt);
     }
-    NrAM2x4Nira6Parser11TypeLiteral Nry__rc_t3256 = NrraAM2x4Nira6Parser11TypeLiteral(((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_interfaces);
-    NrAM2x4Nira6Parser11TypeLiteral NryTmp790 = Nry__rc_t3256;
+    NrAM2x4Nira6Parser11TypeLiteral Nry__rc_t3260 = NrraAM2x4Nira6Parser11TypeLiteral(((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_interfaces);
+    NrAM2x4Nira6Parser11TypeLiteral NryTmp790 = Nry__rc_t3260;
     Nr_Int NryTmp791 = NrAM2x4Nira6Parser11TypeLiteral_count(NryTmp790);
     for (Nr_Int NryTmp792 = 0; NryTmp792 < NryTmp791; NryTmp792++) {
         NrM2x4Nira6Parser11TypeLiteral* Nr_it = ((NrM2x4Nira6Parser11TypeLiteral*)NrxRetain(NryTmp790.heap->items[NryTmp792]));
         if ((((NrM2x4Nira6Parser4Node*)Nr_it)->Nr_type != NULL)) {
             NrM2x4Nira6Parser4Type* Nr_cit = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_it)->Nr_type, Nr_scope);
             if ((Nr_cit != NULL)) {
-                NrM2x4Nira6Parser4Type* Nry__rc_t3257 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_cit));
+                NrM2x4Nira6Parser4Type* Nry__rc_t3261 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_cit));
                 NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_it)->Nr_type);
-                ((NrM2x4Nira6Parser4Node*)Nr_it)->Nr_type = Nry__rc_t3257;
+                ((NrM2x4Nira6Parser4Node*)Nr_it)->Nr_type = Nry__rc_t3261;
             }
             NrxRelease(Nr_cit);
         }
         NrxRelease(Nr_it);
     }
-    NrrrAM2x4Nira6Parser11TypeLiteral(Nry__rc_t3256);
+    NrrrAM2x4Nira6Parser11TypeLiteral(Nry__rc_t3260);
     NrM2x4Nira8Analyzer10SymbolInfo* Nr_savedOwner = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentOwnerType));
-    NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3258 = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(Nr_sym));
+    NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3262 = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(Nr_sym));
     NrxRelease(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentOwnerType);
-    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentOwnerType = Nry__rc_t3258;
+    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentOwnerType = Nry__rc_t3262;
     Nr_Int Nr_i = 0LL;
     while ((Nr_i < NrAM2x4Nira6Parser4Node_count(((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_members))) {
         if ((NrAM2x4Nira6Parser4Node_get(((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_members, Nr_i) != NULL && NrxIsSubclass(((NrxObject*)NrAM2x4Nira6Parser4Node_get(((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_members, Nr_i))->type_info, &Nrti_NrM2x4Nira6Parser4Decl))) {
@@ -49409,8 +48840,8 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkClassDeclWithSy
         NrxRelease(Nr_cm);
     }
     if ((Nr_sym != NULL)) {
-        NrAM2x4Nira6Parser11TypeLiteral Nry__rc_t3259 = NrraAM2x4Nira6Parser11TypeLiteral(((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_interfaces);
-        NrAM2x4Nira6Parser11TypeLiteral NryTmp793 = Nry__rc_t3259;
+        NrAM2x4Nira6Parser11TypeLiteral Nry__rc_t3263 = NrraAM2x4Nira6Parser11TypeLiteral(((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_interfaces);
+        NrAM2x4Nira6Parser11TypeLiteral NryTmp793 = Nry__rc_t3263;
         Nr_Int NryTmp794 = NrAM2x4Nira6Parser11TypeLiteral_count(NryTmp793);
         for (Nr_Int NryTmp795 = 0; NryTmp795 < NryTmp794; NryTmp795++) {
             NrM2x4Nira6Parser11TypeLiteral* Nr_it = ((NrM2x4Nira6Parser11TypeLiteral*)NrxRetain(NryTmp793.heap->items[NryTmp795]));
@@ -49418,42 +48849,42 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkClassDeclWithSy
                 NrM2x4Nira8Analyzer10SymbolInfo* Nr_iSym = NrmM2x4Nira8Analyzer15AnalyzerContext_resolveTypeSymbol((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_it)->Nr_type, Nr_scope);
                 if (((((Nr_iSym != NULL) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_iSym)->Nr_kind == NrM2x4Nira8Analyzer10SymbolKind_interface)) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_iSym)->Nr_declNode != NULL)) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_iSym)->Nr_declNode != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_iSym)->Nr_declNode)->type_info, &Nrti_NrM2x4Nira6Parser13InterfaceDecl)))) {
                     NrM2x4Nira6Parser13InterfaceDecl* Nr_idl = ((NrM2x4Nira6Parser13InterfaceDecl*)NrxRetain(((NrM2x4Nira6Parser13InterfaceDecl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_iSym)->Nr_declNode))));
-                    NrAM2x4Nira6Parser4Node Nry__rc_t3260 = NrraAM2x4Nira6Parser4Node(((NrM2x4Nira6Parser13InterfaceDecl*)Nr_idl)->Nr_members);
-                    NrAM2x4Nira6Parser4Node NryTmp796 = Nry__rc_t3260;
+                    NrAM2x4Nira6Parser4Node Nry__rc_t3264 = NrraAM2x4Nira6Parser4Node(((NrM2x4Nira6Parser13InterfaceDecl*)Nr_idl)->Nr_members);
+                    NrAM2x4Nira6Parser4Node NryTmp796 = Nry__rc_t3264;
                     Nr_Int NryTmp797 = NrAM2x4Nira6Parser4Node_count(NryTmp796);
                     for (Nr_Int NryTmp798 = 0; NryTmp798 < NryTmp797; NryTmp798++) {
                         NrM2x4Nira6Parser4Node* Nr_im = ((NrM2x4Nira6Parser4Node*)NrxRetain(NryTmp796.heap->items[NryTmp798]));
                         if ((Nr_im != NULL && NrxIsSubclass(((NrxObject*)Nr_im)->type_info, &Nrti_NrM2x4Nira6Parser8FuncDecl))) {
                             NrM2x4Nira8Analyzer10SymbolInfo* Nr_implMem = NrmM2x4Nira8Analyzer15AnalyzerContext_lookupMemberInType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_sym, ((NrM2x4Nira6Parser8FuncDecl*)((NrM2x4Nira6Parser8FuncDecl*)(Nr_im)))->Nr_name);
                             if (((Nr_implMem == NULL) || (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_implMem)->Nr_kind != NrM2x4Nira8Analyzer10SymbolKind_func))) {
-                                Nr_String Nry__rc_t3261 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxConstString("class '", 7ULL), NrxConstString("", 0ULL), false, false), ((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_name, true, false), NrxConstString("' does not implement interface method '", 39ULL), true, false), ((NrM2x4Nira6Parser13InterfaceDecl*)Nr_idl)->Nr_name, true, false), NrxConstString(".", 1ULL), true, false), ((NrM2x4Nira6Parser8FuncDecl*)((NrM2x4Nira6Parser8FuncDecl*)(Nr_im)))->Nr_name, true, false), NrxConstString("'", 1ULL), true, false);
-                                NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_cl)->Nr_range, Nry__rc_t3261);
-                                Nrrr6String(Nry__rc_t3261);
+                                Nr_String Nry__rc_t3265 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxConstString("class '", 7ULL), NrxConstString("", 0ULL), false, false), ((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_name, true, false), NrxConstString("' does not implement interface method '", 39ULL), true, false), ((NrM2x4Nira6Parser13InterfaceDecl*)Nr_idl)->Nr_name, true, false), NrxConstString(".", 1ULL), true, false), ((NrM2x4Nira6Parser8FuncDecl*)((NrM2x4Nira6Parser8FuncDecl*)(Nr_im)))->Nr_name, true, false), NrxConstString("'", 1ULL), true, false);
+                                NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_cl)->Nr_range, Nry__rc_t3265);
+                                Nrrr6String(Nry__rc_t3265);
                             }
                             NrxRelease(Nr_implMem);
                         }
                         NrxRelease(Nr_im);
                     }
-                    NrrrAM2x4Nira6Parser4Node(Nry__rc_t3260);
+                    NrrrAM2x4Nira6Parser4Node(Nry__rc_t3264);
                     NrxRelease(Nr_idl);
                 }
                 NrxRelease(Nr_iSym);
             }
             NrxRelease(Nr_it);
         }
-        NrrrAM2x4Nira6Parser11TypeLiteral(Nry__rc_t3259);
+        NrrrAM2x4Nira6Parser11TypeLiteral(Nry__rc_t3263);
     }
-    NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3262 = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(Nr_savedOwner));
+    NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3266 = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(Nr_savedOwner));
     NrxRelease(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentOwnerType);
-    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentOwnerType = Nry__rc_t3262;
-    NrM2x4Nira6Parser4Node* Nry__rc_t3263 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_node));
+    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentOwnerType = Nry__rc_t3266;
+    NrM2x4Nira6Parser4Node* Nry__rc_t3267 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_node));
     NrxRelease(Nr_savedOwner);
     NrxRelease(Nr_typeScope);
     NrxRelease(Nr_cl);
     NrxRelease(Nr_sym);
     NrxRelease(Nr_node);
     NrxRelease(Nr_scope);
-    return Nry__rc_t3263;
+    return Nry__rc_t3267;
 }
 
 NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkInterfaceDecl(NrM2x4Nira8Analyzer13PassTypeCheck* Nr_self, NrM2x4Nira8Analyzer5Scope* Nr_scope, NrM2x4Nira6Parser4Node* Nr_node) {
@@ -49462,35 +48893,35 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkInterfaceDecl(N
     NrM2x4Nira6Parser13InterfaceDecl* Nr_iface = ((NrM2x4Nira6Parser13InterfaceDecl*)((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_node)));
     NrM2x4Nira8Analyzer10SymbolInfo* Nr_sym = NrmM2x4Nira8Analyzer5Scope_lookupLocal((NrM2x4Nira8Analyzer5Scope*)Nr_scope, ((NrM2x4Nira6Parser13InterfaceDecl*)Nr_iface)->Nr_name);
     if (((Nr_sym != NULL) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_type != NULL))) {
-        NrM2x4Nira6Parser4Type* Nry__rc_t3264 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_type));
+        NrM2x4Nira6Parser4Type* Nry__rc_t3268 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_type));
         NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_iface)->Nr_type);
-        ((NrM2x4Nira6Parser4Node*)Nr_iface)->Nr_type = Nry__rc_t3264;
+        ((NrM2x4Nira6Parser4Node*)Nr_iface)->Nr_type = Nry__rc_t3268;
     }
     NrM2x4Nira8Analyzer5Scope* Nr_typeScope = (((Nr_sym != NULL) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_memberScope != NULL)) ? ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_memberScope)))) : ((NrM2x4Nira8Analyzer5Scope*)(NrnM2x4Nira8Analyzer5Scope(NrM2x4Nira8Analyzer9ScopeKind_typeBody, Nr_scope))));
-    NrAM2x4Nira6Parser4Node Nry__rc_t3265 = NrraAM2x4Nira6Parser4Node(((NrM2x4Nira6Parser13InterfaceDecl*)Nr_iface)->Nr_members);
-    NrAM2x4Nira6Parser4Node NryTmp799 = Nry__rc_t3265;
+    NrAM2x4Nira6Parser4Node Nry__rc_t3269 = NrraAM2x4Nira6Parser4Node(((NrM2x4Nira6Parser13InterfaceDecl*)Nr_iface)->Nr_members);
+    NrAM2x4Nira6Parser4Node NryTmp799 = Nry__rc_t3269;
     Nr_Int NryTmp800 = NrAM2x4Nira6Parser4Node_count(NryTmp799);
     for (Nr_Int NryTmp801 = 0; NryTmp801 < NryTmp800; NryTmp801++) {
         NrM2x4Nira6Parser4Node* Nr_m = ((NrM2x4Nira6Parser4Node*)NrxRetain(NryTmp799.heap->items[NryTmp801]));
         if ((Nr_m != NULL && NrxIsSubclass(((NrxObject*)Nr_m)->type_info, &Nrti_NrM2x4Nira6Parser8FuncDecl))) {
             NrM2x4Nira8Analyzer10SymbolInfo* Nr_mSym = NrmM2x4Nira8Analyzer5Scope_lookupLocal((NrM2x4Nira8Analyzer5Scope*)Nr_typeScope, ((NrM2x4Nira6Parser8FuncDecl*)((NrM2x4Nira6Parser8FuncDecl*)(Nr_m)))->Nr_name);
             if (((Nr_mSym != NULL) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_mSym)->Nr_type != NULL))) {
-                NrM2x4Nira6Parser4Type* Nry__rc_t3266 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_mSym)->Nr_type));
+                NrM2x4Nira6Parser4Type* Nry__rc_t3270 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_mSym)->Nr_type));
                 NrxRelease(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser8FuncDecl*)(Nr_m)))->Nr_type);
-                ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser8FuncDecl*)(Nr_m)))->Nr_type = Nry__rc_t3266;
+                ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser8FuncDecl*)(Nr_m)))->Nr_type = Nry__rc_t3270;
             }
             NrxRelease(Nr_mSym);
         }
         NrxRelease(Nr_m);
     }
-    NrrrAM2x4Nira6Parser4Node(Nry__rc_t3265);
-    NrM2x4Nira6Parser4Node* Nry__rc_t3267 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_node));
+    NrrrAM2x4Nira6Parser4Node(Nry__rc_t3269);
+    NrM2x4Nira6Parser4Node* Nry__rc_t3271 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_node));
     NrxRelease(Nr_typeScope);
     NrxRelease(Nr_sym);
     NrxRelease(Nr_iface);
     NrxRelease(Nr_node);
     NrxRelease(Nr_scope);
-    return Nry__rc_t3267;
+    return Nry__rc_t3271;
 }
 
 NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkStructDecl(NrM2x4Nira8Analyzer13PassTypeCheck* Nr_self, NrM2x4Nira8Analyzer5Scope* Nr_scope, NrM2x4Nira6Parser4Node* Nr_node) {
@@ -49498,19 +48929,19 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkStructDecl(NrM2
     Nr_node = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_node));
     NrM2x4Nira6Parser10StructDecl* Nr_st = ((NrM2x4Nira6Parser10StructDecl*)((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_node)));
     if ((NrA6String_count(((NrM2x4Nira6Parser10StructDecl*)Nr_st)->Nr_typeParams) > 0LL)) {
-        NrM2x4Nira6Parser4Node* Nry__rc_t3268 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_node));
+        NrM2x4Nira6Parser4Node* Nry__rc_t3272 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_node));
         NrxRelease(Nr_st);
         NrxRelease(Nr_node);
         NrxRelease(Nr_scope);
-        return Nry__rc_t3268;
+        return Nry__rc_t3272;
     }
     NrM2x4Nira8Analyzer10SymbolInfo* Nr_sym = NrmM2x4Nira8Analyzer5Scope_lookupLocal((NrM2x4Nira8Analyzer5Scope*)Nr_scope, ((NrM2x4Nira6Parser10StructDecl*)Nr_st)->Nr_name);
-    NrM2x4Nira6Parser4Node* Nry__rc_t3269 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkStructDeclWithSym((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_node, Nr_sym);
+    NrM2x4Nira6Parser4Node* Nry__rc_t3273 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkStructDeclWithSym((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_node, Nr_sym);
     NrxRelease(Nr_sym);
     NrxRelease(Nr_st);
     NrxRelease(Nr_node);
     NrxRelease(Nr_scope);
-    return Nry__rc_t3269;
+    return Nry__rc_t3273;
 }
 
 NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkStructDeclWithSym(NrM2x4Nira8Analyzer13PassTypeCheck* Nr_self, NrM2x4Nira8Analyzer5Scope* Nr_scope, NrM2x4Nira6Parser4Node* Nr_node, NrM2x4Nira8Analyzer10SymbolInfo* Nr_sym) {
@@ -49519,15 +48950,15 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkStructDeclWithS
     Nr_sym = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(Nr_sym));
     NrM2x4Nira6Parser10StructDecl* Nr_st = ((NrM2x4Nira6Parser10StructDecl*)((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_node)));
     if (((Nr_sym != NULL) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_type != NULL))) {
-        NrM2x4Nira6Parser4Type* Nry__rc_t3270 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_type));
+        NrM2x4Nira6Parser4Type* Nry__rc_t3274 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_type));
         NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_st)->Nr_type);
-        ((NrM2x4Nira6Parser4Node*)Nr_st)->Nr_type = Nry__rc_t3270;
+        ((NrM2x4Nira6Parser4Node*)Nr_st)->Nr_type = Nry__rc_t3274;
     }
     NrM2x4Nira8Analyzer5Scope* Nr_typeScope = (((Nr_sym != NULL) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_memberScope != NULL)) ? ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_memberScope)))) : ((NrM2x4Nira8Analyzer5Scope*)(NrnM2x4Nira8Analyzer5Scope(NrM2x4Nira8Analyzer9ScopeKind_typeBody, Nr_scope))));
     NrM2x4Nira8Analyzer10SymbolInfo* Nr_savedOwner = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentOwnerType));
-    NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3271 = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(Nr_sym));
+    NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3275 = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(Nr_sym));
     NrxRelease(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentOwnerType);
-    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentOwnerType = Nry__rc_t3271;
+    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentOwnerType = Nry__rc_t3275;
     Nr_Int Nr_i = 0LL;
     while ((Nr_i < NrAM2x4Nira6Parser4Node_count(((NrM2x4Nira6Parser10StructDecl*)Nr_st)->Nr_members))) {
         if ((NrAM2x4Nira6Parser4Node_get(((NrM2x4Nira6Parser10StructDecl*)Nr_st)->Nr_members, Nr_i) != NULL && NrxIsSubclass(((NrxObject*)NrAM2x4Nira6Parser4Node_get(((NrM2x4Nira6Parser10StructDecl*)Nr_st)->Nr_members, Nr_i))->type_info, &Nrti_NrM2x4Nira6Parser4Decl))) {
@@ -49544,17 +48975,17 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkStructDeclWithS
         Nr_i = (Nr_i + 1LL);
         NrxRelease(Nr_cm);
     }
-    NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3272 = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(Nr_savedOwner));
+    NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3276 = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(Nr_savedOwner));
     NrxRelease(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentOwnerType);
-    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentOwnerType = Nry__rc_t3272;
-    NrM2x4Nira6Parser4Node* Nry__rc_t3273 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_node));
+    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentOwnerType = Nry__rc_t3276;
+    NrM2x4Nira6Parser4Node* Nry__rc_t3277 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_node));
     NrxRelease(Nr_savedOwner);
     NrxRelease(Nr_typeScope);
     NrxRelease(Nr_st);
     NrxRelease(Nr_sym);
     NrxRelease(Nr_node);
     NrxRelease(Nr_scope);
-    return Nry__rc_t3273;
+    return Nry__rc_t3277;
 }
 
 NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkUnionDecl(NrM2x4Nira8Analyzer13PassTypeCheck* Nr_self, NrM2x4Nira8Analyzer5Scope* Nr_scope, NrM2x4Nira6Parser4Node* Nr_node) {
@@ -49564,9 +48995,9 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkUnionDecl(NrM2x
     NrM2x4Nira8Analyzer10SymbolInfo* Nr_sym = NrmM2x4Nira8Analyzer5Scope_lookupLocal((NrM2x4Nira8Analyzer5Scope*)Nr_scope, ((NrM2x4Nira6Parser9UnionDecl*)Nr_un)->Nr_name);
     NrM2x4Nira8Analyzer5Scope* Nr_typeScope = (((Nr_sym != NULL) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_memberScope != NULL)) ? ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_memberScope)))) : ((NrM2x4Nira8Analyzer5Scope*)(NrnM2x4Nira8Analyzer5Scope(NrM2x4Nira8Analyzer9ScopeKind_typeBody, Nr_scope))));
     NrM2x4Nira8Analyzer10SymbolInfo* Nr_savedOwner = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentOwnerType));
-    NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3274 = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(Nr_sym));
+    NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3278 = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(Nr_sym));
     NrxRelease(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentOwnerType);
-    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentOwnerType = Nry__rc_t3274;
+    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentOwnerType = Nry__rc_t3278;
     Nr_Int Nr_i = 0LL;
     while ((Nr_i < NrAM2x4Nira6Parser4Node_count(((NrM2x4Nira6Parser9UnionDecl*)Nr_un)->Nr_members))) {
         NrM2x4Nira6Parser4Node* Nr_cm = NrmM2x4Nira8Analyzer13PassTypeCheck_checkStmt((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_typeScope, NrAM2x4Nira6Parser4Node_get(((NrM2x4Nira6Parser9UnionDecl*)Nr_un)->Nr_members, Nr_i));
@@ -49576,17 +49007,17 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkUnionDecl(NrM2x
         Nr_i = (Nr_i + 1LL);
         NrxRelease(Nr_cm);
     }
-    NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3275 = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(Nr_savedOwner));
+    NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3279 = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(Nr_savedOwner));
     NrxRelease(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentOwnerType);
-    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentOwnerType = Nry__rc_t3275;
-    NrM2x4Nira6Parser4Node* Nry__rc_t3276 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_node));
+    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentOwnerType = Nry__rc_t3279;
+    NrM2x4Nira6Parser4Node* Nry__rc_t3280 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_node));
     NrxRelease(Nr_savedOwner);
     NrxRelease(Nr_typeScope);
     NrxRelease(Nr_sym);
     NrxRelease(Nr_un);
     NrxRelease(Nr_node);
     NrxRelease(Nr_scope);
-    return Nry__rc_t3276;
+    return Nry__rc_t3280;
 }
 
 NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr(NrM2x4Nira8Analyzer13PassTypeCheck* Nr_self, NrM2x4Nira8Analyzer5Scope* Nr_scope, NrM2x4Nira6Parser4Node* Nr_expr, NrM2x4Nira6Parser4Type* Nr_expectedType) {
@@ -49594,64 +49025,64 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr(NrM2x4Nira
     Nr_expr = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_expr));
     Nr_expectedType = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_expectedType));
     if ((Nr_expr != NULL && NrxIsSubclass(((NrxObject*)Nr_expr)->type_info, &Nrti_NrM2x4Nira6Parser11NullLiteral))) {
-        NrM2x4Nira6Parser4Type* Nry__rc_t3277 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeNull));
+        NrM2x4Nira6Parser4Type* Nry__rc_t3281 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeNull));
         NrxRelease(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser11NullLiteral*)(Nr_expr)))->Nr_type);
-        ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser11NullLiteral*)(Nr_expr)))->Nr_type = Nry__rc_t3277;
-        NrM2x4Nira6Parser11NullLiteral* Nry__rc_t3278 = ((NrM2x4Nira6Parser11NullLiteral*)NrxRetain(((NrM2x4Nira6Parser11NullLiteral*)(Nr_expr))));
+        ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser11NullLiteral*)(Nr_expr)))->Nr_type = Nry__rc_t3281;
+        NrM2x4Nira6Parser11NullLiteral* Nry__rc_t3282 = ((NrM2x4Nira6Parser11NullLiteral*)NrxRetain(((NrM2x4Nira6Parser11NullLiteral*)(Nr_expr))));
         NrxRelease(Nr_expectedType);
         NrxRelease(Nr_expr);
         NrxRelease(Nr_scope);
-        return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3278);
+        return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3282);
     } else {
         if ((Nr_expr != NULL && NrxIsSubclass(((NrxObject*)Nr_expr)->type_info, &Nrti_NrM2x4Nira6Parser11BoolLiteral))) {
-            NrM2x4Nira6Parser4Type* Nry__rc_t3279 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeBool));
+            NrM2x4Nira6Parser4Type* Nry__rc_t3283 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeBool));
             NrxRelease(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser11BoolLiteral*)(Nr_expr)))->Nr_type);
-            ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser11BoolLiteral*)(Nr_expr)))->Nr_type = Nry__rc_t3279;
-            NrM2x4Nira6Parser11BoolLiteral* Nry__rc_t3280 = ((NrM2x4Nira6Parser11BoolLiteral*)NrxRetain(((NrM2x4Nira6Parser11BoolLiteral*)(Nr_expr))));
+            ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser11BoolLiteral*)(Nr_expr)))->Nr_type = Nry__rc_t3283;
+            NrM2x4Nira6Parser11BoolLiteral* Nry__rc_t3284 = ((NrM2x4Nira6Parser11BoolLiteral*)NrxRetain(((NrM2x4Nira6Parser11BoolLiteral*)(Nr_expr))));
             NrxRelease(Nr_expectedType);
             NrxRelease(Nr_expr);
             NrxRelease(Nr_scope);
-            return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3280);
+            return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3284);
         } else {
             if ((Nr_expr != NULL && NrxIsSubclass(((NrxObject*)Nr_expr)->type_info, &Nrti_NrM2x4Nira6Parser11ByteLiteral))) {
-                NrM2x4Nira6Parser4Type* Nry__rc_t3281 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeByte));
+                NrM2x4Nira6Parser4Type* Nry__rc_t3285 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeByte));
                 NrxRelease(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser11ByteLiteral*)(Nr_expr)))->Nr_type);
-                ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser11ByteLiteral*)(Nr_expr)))->Nr_type = Nry__rc_t3281;
-                NrM2x4Nira6Parser11ByteLiteral* Nry__rc_t3282 = ((NrM2x4Nira6Parser11ByteLiteral*)NrxRetain(((NrM2x4Nira6Parser11ByteLiteral*)(Nr_expr))));
+                ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser11ByteLiteral*)(Nr_expr)))->Nr_type = Nry__rc_t3285;
+                NrM2x4Nira6Parser11ByteLiteral* Nry__rc_t3286 = ((NrM2x4Nira6Parser11ByteLiteral*)NrxRetain(((NrM2x4Nira6Parser11ByteLiteral*)(Nr_expr))));
                 NrxRelease(Nr_expectedType);
                 NrxRelease(Nr_expr);
                 NrxRelease(Nr_scope);
-                return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3282);
+                return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3286);
             } else {
                 if ((Nr_expr != NULL && NrxIsSubclass(((NrxObject*)Nr_expr)->type_info, &Nrti_NrM2x4Nira6Parser10IntLiteral))) {
-                    NrM2x4Nira6Parser4Type* Nry__rc_t3283 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeInt));
+                    NrM2x4Nira6Parser4Type* Nry__rc_t3287 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeInt));
                     NrxRelease(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser10IntLiteral*)(Nr_expr)))->Nr_type);
-                    ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser10IntLiteral*)(Nr_expr)))->Nr_type = Nry__rc_t3283;
-                    NrM2x4Nira6Parser10IntLiteral* Nry__rc_t3284 = ((NrM2x4Nira6Parser10IntLiteral*)NrxRetain(((NrM2x4Nira6Parser10IntLiteral*)(Nr_expr))));
+                    ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser10IntLiteral*)(Nr_expr)))->Nr_type = Nry__rc_t3287;
+                    NrM2x4Nira6Parser10IntLiteral* Nry__rc_t3288 = ((NrM2x4Nira6Parser10IntLiteral*)NrxRetain(((NrM2x4Nira6Parser10IntLiteral*)(Nr_expr))));
                     NrxRelease(Nr_expectedType);
                     NrxRelease(Nr_expr);
                     NrxRelease(Nr_scope);
-                    return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3284);
+                    return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3288);
                 } else {
                     if ((Nr_expr != NULL && NrxIsSubclass(((NrxObject*)Nr_expr)->type_info, &Nrti_NrM2x4Nira6Parser12FloatLiteral))) {
-                        NrM2x4Nira6Parser4Type* Nry__rc_t3285 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeFloat));
+                        NrM2x4Nira6Parser4Type* Nry__rc_t3289 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeFloat));
                         NrxRelease(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser12FloatLiteral*)(Nr_expr)))->Nr_type);
-                        ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser12FloatLiteral*)(Nr_expr)))->Nr_type = Nry__rc_t3285;
-                        NrM2x4Nira6Parser12FloatLiteral* Nry__rc_t3286 = ((NrM2x4Nira6Parser12FloatLiteral*)NrxRetain(((NrM2x4Nira6Parser12FloatLiteral*)(Nr_expr))));
+                        ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser12FloatLiteral*)(Nr_expr)))->Nr_type = Nry__rc_t3289;
+                        NrM2x4Nira6Parser12FloatLiteral* Nry__rc_t3290 = ((NrM2x4Nira6Parser12FloatLiteral*)NrxRetain(((NrM2x4Nira6Parser12FloatLiteral*)(Nr_expr))));
                         NrxRelease(Nr_expectedType);
                         NrxRelease(Nr_expr);
                         NrxRelease(Nr_scope);
-                        return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3286);
+                        return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3290);
                     } else {
                         if ((Nr_expr != NULL && NrxIsSubclass(((NrxObject*)Nr_expr)->type_info, &Nrti_NrM2x4Nira6Parser13StringLiteral))) {
-                            NrM2x4Nira6Parser4Type* Nry__rc_t3287 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeString));
+                            NrM2x4Nira6Parser4Type* Nry__rc_t3291 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeString));
                             NrxRelease(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser13StringLiteral*)(Nr_expr)))->Nr_type);
-                            ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser13StringLiteral*)(Nr_expr)))->Nr_type = Nry__rc_t3287;
-                            NrM2x4Nira6Parser13StringLiteral* Nry__rc_t3288 = ((NrM2x4Nira6Parser13StringLiteral*)NrxRetain(((NrM2x4Nira6Parser13StringLiteral*)(Nr_expr))));
+                            ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser13StringLiteral*)(Nr_expr)))->Nr_type = Nry__rc_t3291;
+                            NrM2x4Nira6Parser13StringLiteral* Nry__rc_t3292 = ((NrM2x4Nira6Parser13StringLiteral*)NrxRetain(((NrM2x4Nira6Parser13StringLiteral*)(Nr_expr))));
                             NrxRelease(Nr_expectedType);
                             NrxRelease(Nr_expr);
                             NrxRelease(Nr_scope);
-                            return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3288);
+                            return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3292);
                         } else {
                             if ((Nr_expr != NULL && NrxIsSubclass(((NrxObject*)Nr_expr)->type_info, &Nrti_NrM2x4Nira6Parser12StringInterp))) {
                                 Nr_Int Nr_i = 0LL;
@@ -49659,49 +49090,49 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr(NrM2x4Nira
                                     NrAM2x4Nira6Parser4Node_set(NrAM2x4Nira6Parser4Node_uniq(&(((NrM2x4Nira6Parser12StringInterp*)((NrM2x4Nira6Parser12StringInterp*)(Nr_expr)))->Nr_parts)), Nr_i, NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, NrAM2x4Nira6Parser4Node_get(((NrM2x4Nira6Parser12StringInterp*)((NrM2x4Nira6Parser12StringInterp*)(Nr_expr)))->Nr_parts, Nr_i), NULL));
                                     Nr_i = (Nr_i + 1LL);
                                 }
-                                NrM2x4Nira6Parser4Type* Nry__rc_t3289 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeString));
+                                NrM2x4Nira6Parser4Type* Nry__rc_t3293 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeString));
                                 NrxRelease(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser12StringInterp*)(Nr_expr)))->Nr_type);
-                                ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser12StringInterp*)(Nr_expr)))->Nr_type = Nry__rc_t3289;
-                                NrM2x4Nira6Parser12StringInterp* Nry__rc_t3290 = ((NrM2x4Nira6Parser12StringInterp*)NrxRetain(((NrM2x4Nira6Parser12StringInterp*)(Nr_expr))));
+                                ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser12StringInterp*)(Nr_expr)))->Nr_type = Nry__rc_t3293;
+                                NrM2x4Nira6Parser12StringInterp* Nry__rc_t3294 = ((NrM2x4Nira6Parser12StringInterp*)NrxRetain(((NrM2x4Nira6Parser12StringInterp*)(Nr_expr))));
                                 NrxRelease(Nr_expectedType);
                                 NrxRelease(Nr_expr);
                                 NrxRelease(Nr_scope);
-                                return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3290);
+                                return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3294);
                             } else {
                                 if ((Nr_expr != NULL && NrxIsSubclass(((NrxObject*)Nr_expr)->type_info, &Nrti_NrM2x4Nira6Parser11TypeLiteral))) {
-                                    NrM2x4Nira6Parser4Type* Nry__rc_t3291 = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser11TypeLiteral*)(Nr_expr)))->Nr_type, Nr_scope);
+                                    NrM2x4Nira6Parser4Type* Nry__rc_t3295 = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser11TypeLiteral*)(Nr_expr)))->Nr_type, Nr_scope);
                                     NrxRelease(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser11TypeLiteral*)(Nr_expr)))->Nr_type);
-                                    ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser11TypeLiteral*)(Nr_expr)))->Nr_type = Nry__rc_t3291;
+                                    ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser11TypeLiteral*)(Nr_expr)))->Nr_type = Nry__rc_t3295;
                                     NrmM2x4Nira8Analyzer13PassTypeCheck_ensureMaterializedType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser11TypeLiteral*)(Nr_expr)))->Nr_type, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser11TypeLiteral*)(Nr_expr)))->Nr_range);
-                                    NrM2x4Nira6Parser11TypeLiteral* Nry__rc_t3292 = ((NrM2x4Nira6Parser11TypeLiteral*)NrxRetain(((NrM2x4Nira6Parser11TypeLiteral*)(Nr_expr))));
+                                    NrM2x4Nira6Parser11TypeLiteral* Nry__rc_t3296 = ((NrM2x4Nira6Parser11TypeLiteral*)NrxRetain(((NrM2x4Nira6Parser11TypeLiteral*)(Nr_expr))));
                                     NrxRelease(Nr_expectedType);
                                     NrxRelease(Nr_expr);
                                     NrxRelease(Nr_scope);
-                                    return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3292);
+                                    return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3296);
                                 } else {
                                     if ((Nr_expr != NULL && NrxIsSubclass(((NrxObject*)Nr_expr)->type_info, &Nrti_NrM2x4Nira6Parser2ID))) {
                                         if ((NrxStringEq(((NrM2x4Nira6Parser2ID*)((NrM2x4Nira6Parser2ID*)(Nr_expr)))->Nr_symbol, NrxConstString("self", 4ULL)) && (((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentOwnerType != NULL))) {
-                                            NrM2x4Nira6Parser4Type* Nry__rc_t3293 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentOwnerType)->Nr_type));
+                                            NrM2x4Nira6Parser4Type* Nry__rc_t3297 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentOwnerType)->Nr_type));
                                             NrxRelease(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser2ID*)(Nr_expr)))->Nr_type);
-                                            ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser2ID*)(Nr_expr)))->Nr_type = Nry__rc_t3293;
-                                            NrM2x4Nira6Parser2ID* Nry__rc_t3294 = ((NrM2x4Nira6Parser2ID*)NrxRetain(((NrM2x4Nira6Parser2ID*)(Nr_expr))));
+                                            ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser2ID*)(Nr_expr)))->Nr_type = Nry__rc_t3297;
+                                            NrM2x4Nira6Parser2ID* Nry__rc_t3298 = ((NrM2x4Nira6Parser2ID*)NrxRetain(((NrM2x4Nira6Parser2ID*)(Nr_expr))));
                                             NrxRelease(Nr_expectedType);
                                             NrxRelease(Nr_expr);
                                             NrxRelease(Nr_scope);
-                                            return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3294);
+                                            return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3298);
                                         }
                                         if ((((NrxStringEq(((NrM2x4Nira6Parser2ID*)((NrM2x4Nira6Parser2ID*)(Nr_expr)))->Nr_symbol, NrxConstString("base", 4ULL)) && (((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentOwnerType != NULL)) && (((NrM2x4Nira8Analyzer10SymbolInfo*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentOwnerType)->Nr_declNode != NULL)) && (((NrM2x4Nira8Analyzer10SymbolInfo*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentOwnerType)->Nr_declNode != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira8Analyzer10SymbolInfo*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentOwnerType)->Nr_declNode)->type_info, &Nrti_NrM2x4Nira6Parser9ClassDecl)))) {
                                             NrM2x4Nira6Parser9ClassDecl* Nr_cl = ((NrM2x4Nira6Parser9ClassDecl*)NrxRetain(((NrM2x4Nira6Parser9ClassDecl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentOwnerType)->Nr_declNode))));
                                             if ((((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_baseType != NULL)) {
-                                                NrM2x4Nira6Parser4Type* Nry__rc_t3295 = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_baseType)->Nr_type, Nr_scope);
+                                                NrM2x4Nira6Parser4Type* Nry__rc_t3299 = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_baseType)->Nr_type, Nr_scope);
                                                 NrxRelease(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser2ID*)(Nr_expr)))->Nr_type);
-                                                ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser2ID*)(Nr_expr)))->Nr_type = Nry__rc_t3295;
-                                                NrM2x4Nira6Parser2ID* Nry__rc_t3296 = ((NrM2x4Nira6Parser2ID*)NrxRetain(((NrM2x4Nira6Parser2ID*)(Nr_expr))));
+                                                ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser2ID*)(Nr_expr)))->Nr_type = Nry__rc_t3299;
+                                                NrM2x4Nira6Parser2ID* Nry__rc_t3300 = ((NrM2x4Nira6Parser2ID*)NrxRetain(((NrM2x4Nira6Parser2ID*)(Nr_expr))));
                                                 NrxRelease(Nr_cl);
                                                 NrxRelease(Nr_expectedType);
                                                 NrxRelease(Nr_expr);
                                                 NrxRelease(Nr_scope);
-                                                return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3296);
+                                                return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3300);
                                             }
                                             NrxRelease(Nr_cl);
                                         }
@@ -49709,79 +49140,79 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr(NrM2x4Nira
                                         if ((Nr_narrowedFact != NULL)) {
                                             if ((((NrM2x4Nira8Analyzer10NarrowFact*)Nr_narrowedFact)->Nr_isWeakRef && (NrxStringCount(((NrM2x4Nira8Analyzer10NarrowFact*)Nr_narrowedFact)->Nr_lockVar) > 0LL))) {
                                                 NrM2x4Nira6Parser2ID* Nr_lockedId = NrnM2x4Nira6Parser2ID(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser2ID*)(Nr_expr)))->Nr_range, ((NrM2x4Nira8Analyzer10NarrowFact*)Nr_narrowedFact)->Nr_lockVar);
-                                                NrM2x4Nira6Parser4Type* Nry__rc_t3297 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10NarrowFact*)Nr_narrowedFact)->Nr_type));
+                                                NrM2x4Nira6Parser4Type* Nry__rc_t3301 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10NarrowFact*)Nr_narrowedFact)->Nr_type));
                                                 NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_lockedId)->Nr_type);
-                                                ((NrM2x4Nira6Parser4Node*)Nr_lockedId)->Nr_type = Nry__rc_t3297;
+                                                ((NrM2x4Nira6Parser4Node*)Nr_lockedId)->Nr_type = Nry__rc_t3301;
                                                 ((NrM2x4Nira6Parser4Node*)Nr_lockedId)->Nr_isGenerated = 1;
-                                                NrM2x4Nira6Parser2ID* Nry__rc_t3298 = ((NrM2x4Nira6Parser2ID*)NrxRetain(Nr_lockedId));
+                                                NrM2x4Nira6Parser2ID* Nry__rc_t3302 = ((NrM2x4Nira6Parser2ID*)NrxRetain(Nr_lockedId));
                                                 NrxRelease(Nr_lockedId);
                                                 NrxRelease(Nr_narrowedFact);
                                                 NrxRelease(Nr_expectedType);
                                                 NrxRelease(Nr_expr);
                                                 NrxRelease(Nr_scope);
-                                                return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3298);
+                                                return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3302);
                                             }
-                                            NrM2x4Nira6Parser4Type* Nry__rc_t3299 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10NarrowFact*)Nr_narrowedFact)->Nr_type));
+                                            NrM2x4Nira6Parser4Type* Nry__rc_t3303 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10NarrowFact*)Nr_narrowedFact)->Nr_type));
                                             NrxRelease(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser2ID*)(Nr_expr)))->Nr_type);
-                                            ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser2ID*)(Nr_expr)))->Nr_type = Nry__rc_t3299;
-                                            NrM2x4Nira6Parser2ID* Nry__rc_t3300 = ((NrM2x4Nira6Parser2ID*)NrxRetain(((NrM2x4Nira6Parser2ID*)(Nr_expr))));
+                                            ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser2ID*)(Nr_expr)))->Nr_type = Nry__rc_t3303;
+                                            NrM2x4Nira6Parser2ID* Nry__rc_t3304 = ((NrM2x4Nira6Parser2ID*)NrxRetain(((NrM2x4Nira6Parser2ID*)(Nr_expr))));
                                             NrxRelease(Nr_narrowedFact);
                                             NrxRelease(Nr_expectedType);
                                             NrxRelease(Nr_expr);
                                             NrxRelease(Nr_scope);
-                                            return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3300);
+                                            return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3304);
                                         }
                                         NrM2x4Nira8Analyzer10SymbolInfo* Nr_sym = NrmM2x4Nira8Analyzer15AnalyzerContext_lookupSymbol((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_scope, ((NrM2x4Nira6Parser2ID*)((NrM2x4Nira6Parser2ID*)(Nr_expr)))->Nr_symbol);
                                         if ((Nr_sym != NULL)) {
                                             if (((((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_kind == NrM2x4Nira8Analyzer10SymbolKind_var) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_type == NULL)) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_declNode != NULL)) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_declNode != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_declNode)->type_info, &Nrti_NrM2x4Nira6Parser4Decl)))) {
                                                 NrM2x4Nira8Analyzer5Scope* Nr_ds = NrmM2x4Nira8Analyzer10SymbolInfo_getDeclScope((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym);
-                                                NrM2x4Nira8Analyzer5Scope* Nry__rc_t3301 = ((Nr_ds != NULL) ? ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_ds)))) : ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_scope)))));
-                                                NrM2x4Nira6Parser4Node* Nry__rc_t3302 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkStmt((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nry__rc_t3301, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser4Decl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_declNode))));
-                                                NrxRelease(Nry__rc_t3302);
-                                                NrxRelease(Nry__rc_t3301);
+                                                NrM2x4Nira8Analyzer5Scope* Nry__rc_t3305 = ((Nr_ds != NULL) ? ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_ds)))) : ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_scope)))));
+                                                NrM2x4Nira6Parser4Node* Nry__rc_t3306 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkStmt((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nry__rc_t3305, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser4Decl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_declNode))));
+                                                NrxRelease(Nry__rc_t3306);
+                                                NrxRelease(Nry__rc_t3305);
                                                 NrxRelease(Nr_ds);
                                             }
                                             if ((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_type != NULL)) {
                                                 NrM2x4Nira8Analyzer5Scope* Nr_ds = NrmM2x4Nira8Analyzer10SymbolInfo_getDeclScope((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym);
-                                                NrM2x4Nira8Analyzer5Scope* Nry__rc_t3303 = ((Nr_ds != NULL) ? ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_ds)))) : ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_scope)))));
-                                                NrM2x4Nira6Parser4Type* Nry__rc_t3304 = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_type, Nry__rc_t3303);
+                                                NrM2x4Nira8Analyzer5Scope* Nry__rc_t3307 = ((Nr_ds != NULL) ? ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_ds)))) : ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_scope)))));
+                                                NrM2x4Nira6Parser4Type* Nry__rc_t3308 = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_type, Nry__rc_t3307);
                                                 NrxRelease(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser2ID*)(Nr_expr)))->Nr_type);
-                                                ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser2ID*)(Nr_expr)))->Nr_type = Nry__rc_t3304;
-                                                NrxRelease(Nry__rc_t3303);
+                                                ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser2ID*)(Nr_expr)))->Nr_type = Nry__rc_t3308;
+                                                NrxRelease(Nry__rc_t3307);
                                                 NrxRelease(Nr_ds);
                                             } else {
-                                                NrM2x4Nira6Parser4Type* Nry__rc_t3305 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
+                                                NrM2x4Nira6Parser4Type* Nry__rc_t3309 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
                                                 NrxRelease(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser2ID*)(Nr_expr)))->Nr_type);
-                                                ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser2ID*)(Nr_expr)))->Nr_type = Nry__rc_t3305;
+                                                ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser2ID*)(Nr_expr)))->Nr_type = Nry__rc_t3309;
                                             }
                                         } else {
-                                            NrM2x4Nira6Parser4Type* Nry__rc_t3306 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
+                                            NrM2x4Nira6Parser4Type* Nry__rc_t3310 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
                                             NrxRelease(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser2ID*)(Nr_expr)))->Nr_type);
-                                            ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser2ID*)(Nr_expr)))->Nr_type = Nry__rc_t3306;
+                                            ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser2ID*)(Nr_expr)))->Nr_type = Nry__rc_t3310;
                                         }
-                                        NrM2x4Nira6Parser2ID* Nry__rc_t3307 = ((NrM2x4Nira6Parser2ID*)NrxRetain(((NrM2x4Nira6Parser2ID*)(Nr_expr))));
+                                        NrM2x4Nira6Parser2ID* Nry__rc_t3311 = ((NrM2x4Nira6Parser2ID*)NrxRetain(((NrM2x4Nira6Parser2ID*)(Nr_expr))));
                                         NrxRelease(Nr_sym);
                                         NrxRelease(Nr_narrowedFact);
                                         NrxRelease(Nr_expectedType);
                                         NrxRelease(Nr_expr);
                                         NrxRelease(Nr_scope);
-                                        return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3307);
+                                        return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3311);
                                     } else {
                                         if ((Nr_expr != NULL && NrxIsSubclass(((NrxObject*)Nr_expr)->type_info, &Nrti_NrM2x4Nira6Parser14ImplicitMember))) {
                                             NrM2x4Nira6Parser4Type* Nr_targetType = ((Nr_expectedType != NULL) ? ((NrM2x4Nira6Parser4Type*)(NrmM2x4Nira8Analyzer15AnalyzerContext_unwrapOptional((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_expectedType))) : ((NrM2x4Nira6Parser4Type*)(NULL)));
                                             NrM2x4Nira8Analyzer10SymbolInfo* Nr_enumSym = ((Nr_targetType != NULL) ? ((NrM2x4Nira8Analyzer10SymbolInfo*)(NrmM2x4Nira8Analyzer15AnalyzerContext_resolveTypeSymbol((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_targetType, Nr_scope))) : ((NrM2x4Nira8Analyzer10SymbolInfo*)(NULL)));
                                             if (((Nr_enumSym == NULL) || (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_enumSym)->Nr_kind != NrM2x4Nira8Analyzer10SymbolKind_enum))) {
                                                 NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser14ImplicitMember*)(Nr_expr)))->Nr_range, NrxConstString("cannot infer enum type for implicit member expression", 53ULL));
-                                                NrM2x4Nira6Parser4Type* Nry__rc_t3308 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
+                                                NrM2x4Nira6Parser4Type* Nry__rc_t3312 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
                                                 NrxRelease(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser14ImplicitMember*)(Nr_expr)))->Nr_type);
-                                                ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser14ImplicitMember*)(Nr_expr)))->Nr_type = Nry__rc_t3308;
-                                                NrM2x4Nira6Parser14ImplicitMember* Nry__rc_t3309 = ((NrM2x4Nira6Parser14ImplicitMember*)NrxRetain(((NrM2x4Nira6Parser14ImplicitMember*)(Nr_expr))));
+                                                ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser14ImplicitMember*)(Nr_expr)))->Nr_type = Nry__rc_t3312;
+                                                NrM2x4Nira6Parser14ImplicitMember* Nry__rc_t3313 = ((NrM2x4Nira6Parser14ImplicitMember*)NrxRetain(((NrM2x4Nira6Parser14ImplicitMember*)(Nr_expr))));
                                                 NrxRelease(Nr_enumSym);
                                                 NrxRelease(Nr_targetType);
                                                 NrxRelease(Nr_expectedType);
                                                 NrxRelease(Nr_expr);
                                                 NrxRelease(Nr_scope);
-                                                return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3309);
+                                                return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3313);
                                             }
                                             Nr_Bool Nr_enumMemFound = 0;
                                             if ((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_enumSym)->Nr_memberScope != NULL)) {
@@ -49792,48 +49223,48 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr(NrM2x4Nira
                                                 NrxRelease(Nr_em);
                                             }
                                             if ((!Nr_enumMemFound)) {
-                                                Nr_String Nry__rc_t3310 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxConstString("enum '", 6ULL), NrxConstString("", 0ULL), false, false), ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_enumSym)->Nr_name, true, false), NrxConstString("' has no member '", 17ULL), true, false), ((NrM2x4Nira6Parser14ImplicitMember*)((NrM2x4Nira6Parser14ImplicitMember*)(Nr_expr)))->Nr_symbol, true, false), NrxConstString("'", 1ULL), true, false);
-                                                NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser14ImplicitMember*)(Nr_expr)))->Nr_range, Nry__rc_t3310);
-                                                Nrrr6String(Nry__rc_t3310);
-                                                NrM2x4Nira6Parser4Type* Nry__rc_t3311 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
+                                                Nr_String Nry__rc_t3314 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxConstString("enum '", 6ULL), NrxConstString("", 0ULL), false, false), ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_enumSym)->Nr_name, true, false), NrxConstString("' has no member '", 17ULL), true, false), ((NrM2x4Nira6Parser14ImplicitMember*)((NrM2x4Nira6Parser14ImplicitMember*)(Nr_expr)))->Nr_symbol, true, false), NrxConstString("'", 1ULL), true, false);
+                                                NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser14ImplicitMember*)(Nr_expr)))->Nr_range, Nry__rc_t3314);
+                                                Nrrr6String(Nry__rc_t3314);
+                                                NrM2x4Nira6Parser4Type* Nry__rc_t3315 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
                                                 NrxRelease(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser14ImplicitMember*)(Nr_expr)))->Nr_type);
-                                                ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser14ImplicitMember*)(Nr_expr)))->Nr_type = Nry__rc_t3311;
-                                                NrM2x4Nira6Parser14ImplicitMember* Nry__rc_t3312 = ((NrM2x4Nira6Parser14ImplicitMember*)NrxRetain(((NrM2x4Nira6Parser14ImplicitMember*)(Nr_expr))));
+                                                ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser14ImplicitMember*)(Nr_expr)))->Nr_type = Nry__rc_t3315;
+                                                NrM2x4Nira6Parser14ImplicitMember* Nry__rc_t3316 = ((NrM2x4Nira6Parser14ImplicitMember*)NrxRetain(((NrM2x4Nira6Parser14ImplicitMember*)(Nr_expr))));
                                                 NrxRelease(Nr_enumSym);
                                                 NrxRelease(Nr_targetType);
                                                 NrxRelease(Nr_expectedType);
                                                 NrxRelease(Nr_expr);
                                                 NrxRelease(Nr_scope);
-                                                return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3312);
+                                                return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3316);
                                             }
                                             NrM2x4Nira6Parser4Node* Nr_enumBase = {0};
                                             if ((NrA6String_count(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_enumSym)->Nr_modulePath) > 0LL)) {
-                                                NrM2x4Nira6Parser4Node* Nry__rc_t3313 = ((NrM2x4Nira6Parser4Node*)NrnM2x4Nira6Parser2ID(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser14ImplicitMember*)(Nr_expr)))->Nr_range, NrA6String_get(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_enumSym)->Nr_modulePath, 0LL)));
+                                                NrM2x4Nira6Parser4Node* Nry__rc_t3317 = ((NrM2x4Nira6Parser4Node*)NrnM2x4Nira6Parser2ID(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser14ImplicitMember*)(Nr_expr)))->Nr_range, NrA6String_get(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_enumSym)->Nr_modulePath, 0LL)));
                                                 NrxRelease(Nr_enumBase);
-                                                Nr_enumBase = Nry__rc_t3313;
+                                                Nr_enumBase = Nry__rc_t3317;
                                                 Nr_Int Nr_i = 1LL;
                                                 while ((Nr_i < NrA6String_count(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_enumSym)->Nr_modulePath))) {
-                                                    NrM2x4Nira6Parser4Node* Nry__rc_t3314 = ((NrM2x4Nira6Parser4Node*)NrnM2x4Nira6Parser12MemberAccess(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser14ImplicitMember*)(Nr_expr)))->Nr_range, Nr_enumBase, NrA6String_get(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_enumSym)->Nr_modulePath, Nr_i)));
+                                                    NrM2x4Nira6Parser4Node* Nry__rc_t3318 = ((NrM2x4Nira6Parser4Node*)NrnM2x4Nira6Parser12MemberAccess(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser14ImplicitMember*)(Nr_expr)))->Nr_range, Nr_enumBase, NrA6String_get(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_enumSym)->Nr_modulePath, Nr_i)));
                                                     NrxRelease(Nr_enumBase);
-                                                    Nr_enumBase = Nry__rc_t3314;
+                                                    Nr_enumBase = Nry__rc_t3318;
                                                     Nr_i = (Nr_i + 1LL);
                                                 }
-                                                NrM2x4Nira6Parser4Node* Nry__rc_t3315 = ((NrM2x4Nira6Parser4Node*)NrnM2x4Nira6Parser12MemberAccess(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser14ImplicitMember*)(Nr_expr)))->Nr_range, Nr_enumBase, ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_enumSym)->Nr_name));
+                                                NrM2x4Nira6Parser4Node* Nry__rc_t3319 = ((NrM2x4Nira6Parser4Node*)NrnM2x4Nira6Parser12MemberAccess(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser14ImplicitMember*)(Nr_expr)))->Nr_range, Nr_enumBase, ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_enumSym)->Nr_name));
                                                 NrxRelease(Nr_enumBase);
-                                                Nr_enumBase = Nry__rc_t3315;
+                                                Nr_enumBase = Nry__rc_t3319;
                                             } else {
-                                                NrM2x4Nira6Parser4Node* Nry__rc_t3316 = ((NrM2x4Nira6Parser4Node*)NrnM2x4Nira6Parser2ID(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser14ImplicitMember*)(Nr_expr)))->Nr_range, ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_enumSym)->Nr_name));
+                                                NrM2x4Nira6Parser4Node* Nry__rc_t3320 = ((NrM2x4Nira6Parser4Node*)NrnM2x4Nira6Parser2ID(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser14ImplicitMember*)(Nr_expr)))->Nr_range, ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_enumSym)->Nr_name));
                                                 NrxRelease(Nr_enumBase);
-                                                Nr_enumBase = Nry__rc_t3316;
+                                                Nr_enumBase = Nry__rc_t3320;
                                             }
-                                            NrM2x4Nira6Parser4Type* Nry__rc_t3317 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_enumSym)->Nr_type));
+                                            NrM2x4Nira6Parser4Type* Nry__rc_t3321 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_enumSym)->Nr_type));
                                             NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_enumBase)->Nr_type);
-                                            ((NrM2x4Nira6Parser4Node*)Nr_enumBase)->Nr_type = Nry__rc_t3317;
+                                            ((NrM2x4Nira6Parser4Node*)Nr_enumBase)->Nr_type = Nry__rc_t3321;
                                             NrM2x4Nira6Parser12MemberAccess* Nr_desugared = NrnM2x4Nira6Parser12MemberAccess(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser14ImplicitMember*)(Nr_expr)))->Nr_range, Nr_enumBase, ((NrM2x4Nira6Parser14ImplicitMember*)((NrM2x4Nira6Parser14ImplicitMember*)(Nr_expr)))->Nr_symbol);
-                                            NrM2x4Nira6Parser4Type* Nry__rc_t3318 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_enumSym)->Nr_type));
+                                            NrM2x4Nira6Parser4Type* Nry__rc_t3322 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_enumSym)->Nr_type));
                                             NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_desugared)->Nr_type);
-                                            ((NrM2x4Nira6Parser4Node*)Nr_desugared)->Nr_type = Nry__rc_t3318;
-                                            NrM2x4Nira6Parser12MemberAccess* Nry__rc_t3319 = ((NrM2x4Nira6Parser12MemberAccess*)NrxRetain(Nr_desugared));
+                                            ((NrM2x4Nira6Parser4Node*)Nr_desugared)->Nr_type = Nry__rc_t3322;
+                                            NrM2x4Nira6Parser12MemberAccess* Nry__rc_t3323 = ((NrM2x4Nira6Parser12MemberAccess*)NrxRetain(Nr_desugared));
                                             NrxRelease(Nr_desugared);
                                             NrxRelease(Nr_enumBase);
                                             NrxRelease(Nr_enumSym);
@@ -49841,257 +49272,257 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr(NrM2x4Nira
                                             NrxRelease(Nr_expectedType);
                                             NrxRelease(Nr_expr);
                                             NrxRelease(Nr_scope);
-                                            return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3319);
+                                            return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3323);
                                         } else {
                                             if ((Nr_expr != NULL && NrxIsSubclass(((NrxObject*)Nr_expr)->type_info, &Nrti_NrM2x4Nira6Parser9ParenExpr))) {
                                                 NrM2x4Nira6Parser9ParenExpr* Nr_pr = ((NrM2x4Nira6Parser9ParenExpr*)NrxRetain(((NrM2x4Nira6Parser9ParenExpr*)(Nr_expr))));
                                                 NrM2x4Nira6Parser4Node* Nr_inner = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser9ParenExpr*)Nr_pr)->Nr_expr, Nr_expectedType);
-                                                NrM2x4Nira6Parser4Node* Nry__rc_t3320 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_inner));
+                                                NrM2x4Nira6Parser4Node* Nry__rc_t3324 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_inner));
                                                 NrxRelease(((NrM2x4Nira6Parser9ParenExpr*)Nr_pr)->Nr_expr);
-                                                ((NrM2x4Nira6Parser9ParenExpr*)Nr_pr)->Nr_expr = Nry__rc_t3320;
-                                                NrM2x4Nira6Parser4Type* Nry__rc_t3321 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser4Node*)Nr_inner)->Nr_type));
+                                                ((NrM2x4Nira6Parser9ParenExpr*)Nr_pr)->Nr_expr = Nry__rc_t3324;
+                                                NrM2x4Nira6Parser4Type* Nry__rc_t3325 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser4Node*)Nr_inner)->Nr_type));
                                                 NrxRelease(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9ParenExpr*)(Nr_expr)))->Nr_type);
-                                                ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9ParenExpr*)(Nr_expr)))->Nr_type = Nry__rc_t3321;
-                                                NrM2x4Nira6Parser9ParenExpr* Nry__rc_t3322 = ((NrM2x4Nira6Parser9ParenExpr*)NrxRetain(((NrM2x4Nira6Parser9ParenExpr*)(Nr_expr))));
+                                                ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9ParenExpr*)(Nr_expr)))->Nr_type = Nry__rc_t3325;
+                                                NrM2x4Nira6Parser9ParenExpr* Nry__rc_t3326 = ((NrM2x4Nira6Parser9ParenExpr*)NrxRetain(((NrM2x4Nira6Parser9ParenExpr*)(Nr_expr))));
                                                 NrxRelease(Nr_inner);
                                                 NrxRelease(Nr_pr);
                                                 NrxRelease(Nr_expectedType);
                                                 NrxRelease(Nr_expr);
                                                 NrxRelease(Nr_scope);
-                                                return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3322);
+                                                return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3326);
                                             } else {
                                                 if ((Nr_expr != NULL && NrxIsSubclass(((NrxObject*)Nr_expr)->type_info, &Nrti_NrM2x4Nira6Parser11ListLiteral))) {
-                                                    NrM2x4Nira6Parser4Node* Nry__rc_t3323 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkListLiteral((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser11ListLiteral*)(Nr_expr)), ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser11ListLiteral*)(Nr_expr))), Nr_expectedType);
+                                                    NrM2x4Nira6Parser4Node* Nry__rc_t3327 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkListLiteral((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser11ListLiteral*)(Nr_expr)), ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser11ListLiteral*)(Nr_expr))), Nr_expectedType);
                                                     NrxRelease(Nr_expectedType);
                                                     NrxRelease(Nr_expr);
                                                     NrxRelease(Nr_scope);
-                                                    return Nry__rc_t3323;
+                                                    return Nry__rc_t3327;
                                                 } else {
                                                     if ((Nr_expr != NULL && NrxIsSubclass(((NrxObject*)Nr_expr)->type_info, &Nrti_NrM2x4Nira6Parser16HashTableLiteral))) {
-                                                        NrM2x4Nira6Parser4Node* Nry__rc_t3324 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkHashTableLiteral((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser16HashTableLiteral*)(Nr_expr)), ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser16HashTableLiteral*)(Nr_expr))), Nr_expectedType);
+                                                        NrM2x4Nira6Parser4Node* Nry__rc_t3328 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkHashTableLiteral((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser16HashTableLiteral*)(Nr_expr)), ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser16HashTableLiteral*)(Nr_expr))), Nr_expectedType);
                                                         NrxRelease(Nr_expectedType);
                                                         NrxRelease(Nr_expr);
                                                         NrxRelease(Nr_scope);
-                                                        return Nry__rc_t3324;
+                                                        return Nry__rc_t3328;
                                                     } else {
                                                         if ((Nr_expr != NULL && NrxIsSubclass(((NrxObject*)Nr_expr)->type_info, &Nrti_NrM2x4Nira6Parser12TupleLiteral))) {
-                                                            NrM2x4Nira6Parser4Node* Nry__rc_t3325 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkTupleLiteral((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser12TupleLiteral*)(Nr_expr)), ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser12TupleLiteral*)(Nr_expr))), Nr_expectedType);
+                                                            NrM2x4Nira6Parser4Node* Nry__rc_t3329 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkTupleLiteral((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser12TupleLiteral*)(Nr_expr)), ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser12TupleLiteral*)(Nr_expr))), Nr_expectedType);
                                                             NrxRelease(Nr_expectedType);
                                                             NrxRelease(Nr_expr);
                                                             NrxRelease(Nr_scope);
-                                                            return Nry__rc_t3325;
+                                                            return Nry__rc_t3329;
                                                         } else {
                                                             if ((Nr_expr != NULL && NrxIsSubclass(((NrxObject*)Nr_expr)->type_info, &Nrti_NrM2x4Nira6Parser14ClosureLiteral))) {
-                                                                NrM2x4Nira6Parser4Node* Nry__rc_t3326 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkClosureLiteral((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser14ClosureLiteral*)(Nr_expr)), ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser14ClosureLiteral*)(Nr_expr))), Nr_expectedType);
+                                                                NrM2x4Nira6Parser4Node* Nry__rc_t3330 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkClosureLiteral((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser14ClosureLiteral*)(Nr_expr)), ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser14ClosureLiteral*)(Nr_expr))), Nr_expectedType);
                                                                 NrxRelease(Nr_expectedType);
                                                                 NrxRelease(Nr_expr);
                                                                 NrxRelease(Nr_scope);
-                                                                return Nry__rc_t3326;
+                                                                return Nry__rc_t3330;
                                                             } else {
                                                                 if ((Nr_expr != NULL && NrxIsSubclass(((NrxObject*)Nr_expr)->type_info, &Nrti_NrM2x4Nira6Parser5BinOp))) {
-                                                                    NrM2x4Nira6Parser4Node* Nry__rc_t3327 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkBinOp((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser5BinOp*)(Nr_expr)), ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser5BinOp*)(Nr_expr))));
+                                                                    NrM2x4Nira6Parser4Node* Nry__rc_t3331 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkBinOp((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser5BinOp*)(Nr_expr)), ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser5BinOp*)(Nr_expr))));
                                                                     NrxRelease(Nr_expectedType);
                                                                     NrxRelease(Nr_expr);
                                                                     NrxRelease(Nr_scope);
-                                                                    return Nry__rc_t3327;
+                                                                    return Nry__rc_t3331;
                                                                 } else {
                                                                     if ((Nr_expr != NULL && NrxIsSubclass(((NrxObject*)Nr_expr)->type_info, &Nrti_NrM2x4Nira6Parser4UnOp))) {
-                                                                        NrM2x4Nira6Parser4Node* Nry__rc_t3328 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkUnOp((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser4UnOp*)(Nr_expr)), ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser4UnOp*)(Nr_expr))));
+                                                                        NrM2x4Nira6Parser4Node* Nry__rc_t3332 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkUnOp((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser4UnOp*)(Nr_expr)), ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser4UnOp*)(Nr_expr))));
                                                                         NrxRelease(Nr_expectedType);
                                                                         NrxRelease(Nr_expr);
                                                                         NrxRelease(Nr_scope);
-                                                                        return Nry__rc_t3328;
+                                                                        return Nry__rc_t3332;
                                                                     } else {
                                                                         if ((Nr_expr != NULL && NrxIsSubclass(((NrxObject*)Nr_expr)->type_info, &Nrti_NrM2x4Nira6Parser9TypeCheck))) {
                                                                             NrM2x4Nira6Parser9TypeCheck* Nr_tc = ((NrM2x4Nira6Parser9TypeCheck*)NrxRetain(((NrM2x4Nira6Parser9TypeCheck*)(Nr_expr))));
-                                                                            NrM2x4Nira6Parser4Node* Nry__rc_t3329 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser9TypeCheck*)Nr_tc)->Nr_expr, NULL);
+                                                                            NrM2x4Nira6Parser4Node* Nry__rc_t3333 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser9TypeCheck*)Nr_tc)->Nr_expr, NULL);
                                                                             NrxRelease(((NrM2x4Nira6Parser9TypeCheck*)Nr_tc)->Nr_expr);
-                                                                            ((NrM2x4Nira6Parser9TypeCheck*)Nr_tc)->Nr_expr = Nry__rc_t3329;
-                                                                            NrM2x4Nira6Parser4Type* Nry__rc_t3330 = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9TypeCheck*)Nr_tc)->Nr_typeLiteral)->Nr_type, Nr_scope);
+                                                                            ((NrM2x4Nira6Parser9TypeCheck*)Nr_tc)->Nr_expr = Nry__rc_t3333;
+                                                                            NrM2x4Nira6Parser4Type* Nry__rc_t3334 = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9TypeCheck*)Nr_tc)->Nr_typeLiteral)->Nr_type, Nr_scope);
                                                                             NrxRelease(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9TypeCheck*)Nr_tc)->Nr_typeLiteral)->Nr_type);
-                                                                            ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9TypeCheck*)Nr_tc)->Nr_typeLiteral)->Nr_type = Nry__rc_t3330;
+                                                                            ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9TypeCheck*)Nr_tc)->Nr_typeLiteral)->Nr_type = Nry__rc_t3334;
                                                                             NrmM2x4Nira8Analyzer13PassTypeCheck_ensureMaterializedType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9TypeCheck*)Nr_tc)->Nr_typeLiteral)->Nr_type, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9TypeCheck*)Nr_tc)->Nr_typeLiteral)->Nr_range);
-                                                                            NrM2x4Nira6Parser4Type* Nry__rc_t3331 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeBool));
+                                                                            NrM2x4Nira6Parser4Type* Nry__rc_t3335 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeBool));
                                                                             NrxRelease(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9TypeCheck*)(Nr_expr)))->Nr_type);
-                                                                            ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9TypeCheck*)(Nr_expr)))->Nr_type = Nry__rc_t3331;
-                                                                            NrM2x4Nira6Parser9TypeCheck* Nry__rc_t3332 = ((NrM2x4Nira6Parser9TypeCheck*)NrxRetain(((NrM2x4Nira6Parser9TypeCheck*)(Nr_expr))));
+                                                                            ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9TypeCheck*)(Nr_expr)))->Nr_type = Nry__rc_t3335;
+                                                                            NrM2x4Nira6Parser9TypeCheck* Nry__rc_t3336 = ((NrM2x4Nira6Parser9TypeCheck*)NrxRetain(((NrM2x4Nira6Parser9TypeCheck*)(Nr_expr))));
                                                                             NrxRelease(Nr_tc);
                                                                             NrxRelease(Nr_expectedType);
                                                                             NrxRelease(Nr_expr);
                                                                             NrxRelease(Nr_scope);
-                                                                            return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3332);
+                                                                            return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3336);
                                                                         } else {
                                                                             if ((Nr_expr != NULL && NrxIsSubclass(((NrxObject*)Nr_expr)->type_info, &Nrti_NrM2x4Nira6Parser8TypeCast))) {
                                                                                 NrM2x4Nira6Parser8TypeCast* Nr_tc = ((NrM2x4Nira6Parser8TypeCast*)NrxRetain(((NrM2x4Nira6Parser8TypeCast*)(Nr_expr))));
-                                                                                NrM2x4Nira6Parser4Node* Nry__rc_t3333 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser8TypeCast*)Nr_tc)->Nr_expr, NULL);
+                                                                                NrM2x4Nira6Parser4Node* Nry__rc_t3337 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser8TypeCast*)Nr_tc)->Nr_expr, NULL);
                                                                                 NrxRelease(((NrM2x4Nira6Parser8TypeCast*)Nr_tc)->Nr_expr);
-                                                                                ((NrM2x4Nira6Parser8TypeCast*)Nr_tc)->Nr_expr = Nry__rc_t3333;
-                                                                                NrM2x4Nira6Parser4Type* Nry__rc_t3334 = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser8TypeCast*)Nr_tc)->Nr_typeLiteral)->Nr_type, Nr_scope);
+                                                                                ((NrM2x4Nira6Parser8TypeCast*)Nr_tc)->Nr_expr = Nry__rc_t3337;
+                                                                                NrM2x4Nira6Parser4Type* Nry__rc_t3338 = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser8TypeCast*)Nr_tc)->Nr_typeLiteral)->Nr_type, Nr_scope);
                                                                                 NrxRelease(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser8TypeCast*)Nr_tc)->Nr_typeLiteral)->Nr_type);
-                                                                                ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser8TypeCast*)Nr_tc)->Nr_typeLiteral)->Nr_type = Nry__rc_t3334;
+                                                                                ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser8TypeCast*)Nr_tc)->Nr_typeLiteral)->Nr_type = Nry__rc_t3338;
                                                                                 NrmM2x4Nira8Analyzer13PassTypeCheck_ensureMaterializedType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser8TypeCast*)Nr_tc)->Nr_typeLiteral)->Nr_type, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser8TypeCast*)Nr_tc)->Nr_typeLiteral)->Nr_range);
-                                                                                NrM2x4Nira6Parser4Type* Nry__rc_t3335 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser8TypeCast*)Nr_tc)->Nr_typeLiteral)->Nr_type));
+                                                                                NrM2x4Nira6Parser4Type* Nry__rc_t3339 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser8TypeCast*)Nr_tc)->Nr_typeLiteral)->Nr_type));
                                                                                 NrxRelease(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser8TypeCast*)(Nr_expr)))->Nr_type);
-                                                                                ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser8TypeCast*)(Nr_expr)))->Nr_type = Nry__rc_t3335;
-                                                                                NrM2x4Nira6Parser8TypeCast* Nry__rc_t3336 = ((NrM2x4Nira6Parser8TypeCast*)NrxRetain(((NrM2x4Nira6Parser8TypeCast*)(Nr_expr))));
+                                                                                ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser8TypeCast*)(Nr_expr)))->Nr_type = Nry__rc_t3339;
+                                                                                NrM2x4Nira6Parser8TypeCast* Nry__rc_t3340 = ((NrM2x4Nira6Parser8TypeCast*)NrxRetain(((NrM2x4Nira6Parser8TypeCast*)(Nr_expr))));
                                                                                 NrxRelease(Nr_tc);
                                                                                 NrxRelease(Nr_expectedType);
                                                                                 NrxRelease(Nr_expr);
                                                                                 NrxRelease(Nr_scope);
-                                                                                return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3336);
+                                                                                return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3340);
                                                                             } else {
                                                                                 if ((Nr_expr != NULL && NrxIsSubclass(((NrxObject*)Nr_expr)->type_info, &Nrti_NrM2x4Nira6Parser12MemberAccess))) {
-                                                                                    NrM2x4Nira6Parser4Node* Nry__rc_t3337 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkMemberAccess((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser12MemberAccess*)(Nr_expr)), ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser12MemberAccess*)(Nr_expr))), 1);
+                                                                                    NrM2x4Nira6Parser4Node* Nry__rc_t3341 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkMemberAccess((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser12MemberAccess*)(Nr_expr)), ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser12MemberAccess*)(Nr_expr))), 1);
                                                                                     NrxRelease(Nr_expectedType);
                                                                                     NrxRelease(Nr_expr);
                                                                                     NrxRelease(Nr_scope);
-                                                                                    return Nry__rc_t3337;
+                                                                                    return Nry__rc_t3341;
                                                                                 } else {
                                                                                     if ((Nr_expr != NULL && NrxIsSubclass(((NrxObject*)Nr_expr)->type_info, &Nrti_NrM2x4Nira6Parser11GenericArgs))) {
-                                                                                        NrM2x4Nira6Parser4Node* Nry__rc_t3338 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkGenericArgs((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser11GenericArgs*)(Nr_expr)), ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser11GenericArgs*)(Nr_expr))));
+                                                                                        NrM2x4Nira6Parser4Node* Nry__rc_t3342 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkGenericArgs((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser11GenericArgs*)(Nr_expr)), ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser11GenericArgs*)(Nr_expr))));
                                                                                         NrxRelease(Nr_expectedType);
                                                                                         NrxRelease(Nr_expr);
                                                                                         NrxRelease(Nr_scope);
-                                                                                        return Nry__rc_t3338;
+                                                                                        return Nry__rc_t3342;
                                                                                     } else {
                                                                                         if ((Nr_expr != NULL && NrxIsSubclass(((NrxObject*)Nr_expr)->type_info, &Nrti_NrM2x4Nira6Parser4Call))) {
-                                                                                            NrM2x4Nira6Parser4Node* Nry__rc_t3339 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser4Call*)(Nr_expr)), ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser4Call*)(Nr_expr))), Nr_expectedType);
+                                                                                            NrM2x4Nira6Parser4Node* Nry__rc_t3343 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser4Call*)(Nr_expr)), ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser4Call*)(Nr_expr))), Nr_expectedType);
                                                                                             NrxRelease(Nr_expectedType);
                                                                                             NrxRelease(Nr_expr);
                                                                                             NrxRelease(Nr_scope);
-                                                                                            return Nry__rc_t3339;
+                                                                                            return Nry__rc_t3343;
                                                                                         } else {
                                                                                             if ((Nr_expr != NULL && NrxIsSubclass(((NrxObject*)Nr_expr)->type_info, &Nrti_NrM2x4Nira6Parser9Subscript))) {
-                                                                                                NrM2x4Nira6Parser4Node* Nry__rc_t3340 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkSubscript((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser9Subscript*)(Nr_expr)), ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9Subscript*)(Nr_expr))));
+                                                                                                NrM2x4Nira6Parser4Node* Nry__rc_t3344 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkSubscript((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser9Subscript*)(Nr_expr)), ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9Subscript*)(Nr_expr))));
                                                                                                 NrxRelease(Nr_expectedType);
                                                                                                 NrxRelease(Nr_expr);
                                                                                                 NrxRelease(Nr_scope);
-                                                                                                return Nry__rc_t3340;
+                                                                                                return Nry__rc_t3344;
                                                                                             } else {
                                                                                                 if ((Nr_expr != NULL && NrxIsSubclass(((NrxObject*)Nr_expr)->type_info, &Nrti_NrM2x4Nira6Parser14ErrorPropagate))) {
                                                                                                     NrM2x4Nira6Parser14ErrorPropagate* Nr_ep = ((NrM2x4Nira6Parser14ErrorPropagate*)NrxRetain(((NrM2x4Nira6Parser14ErrorPropagate*)(Nr_expr))));
                                                                                                     NrM2x4Nira6Parser4Node* Nr_checkedInner = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser14ErrorPropagate*)Nr_ep)->Nr_expr, NULL);
-                                                                                                    NrM2x4Nira6Parser4Node* Nry__rc_t3341 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_checkedInner));
+                                                                                                    NrM2x4Nira6Parser4Node* Nry__rc_t3345 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_checkedInner));
                                                                                                     NrxRelease(((NrM2x4Nira6Parser14ErrorPropagate*)Nr_ep)->Nr_expr);
-                                                                                                    ((NrM2x4Nira6Parser14ErrorPropagate*)Nr_ep)->Nr_expr = Nry__rc_t3341;
+                                                                                                    ((NrM2x4Nira6Parser14ErrorPropagate*)Nr_ep)->Nr_expr = Nry__rc_t3345;
                                                                                                     if ((!NrmM2x4Nira8Analyzer15AnalyzerContext_isErrorType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_checkedInner)->Nr_type))) {
                                                                                                         NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_ep)->Nr_range, NrxConstString("cannot use '!' on expression that does not return an error", 58ULL));
-                                                                                                        NrM2x4Nira6Parser4Type* Nry__rc_t3342 = ((((NrM2x4Nira6Parser4Node*)Nr_checkedInner)->Nr_type != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser4Node*)Nr_checkedInner)->Nr_type)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown)))));
+                                                                                                        NrM2x4Nira6Parser4Type* Nry__rc_t3346 = ((((NrM2x4Nira6Parser4Node*)Nr_checkedInner)->Nr_type != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser4Node*)Nr_checkedInner)->Nr_type)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown)))));
                                                                                                         NrxRelease(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser14ErrorPropagate*)(Nr_expr)))->Nr_type);
-                                                                                                        ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser14ErrorPropagate*)(Nr_expr)))->Nr_type = Nry__rc_t3342;
-                                                                                                        NrM2x4Nira6Parser14ErrorPropagate* Nry__rc_t3343 = ((NrM2x4Nira6Parser14ErrorPropagate*)NrxRetain(((NrM2x4Nira6Parser14ErrorPropagate*)(Nr_expr))));
+                                                                                                        ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser14ErrorPropagate*)(Nr_expr)))->Nr_type = Nry__rc_t3346;
+                                                                                                        NrM2x4Nira6Parser14ErrorPropagate* Nry__rc_t3347 = ((NrM2x4Nira6Parser14ErrorPropagate*)NrxRetain(((NrM2x4Nira6Parser14ErrorPropagate*)(Nr_expr))));
                                                                                                         NrxRelease(Nr_checkedInner);
                                                                                                         NrxRelease(Nr_ep);
                                                                                                         NrxRelease(Nr_expectedType);
                                                                                                         NrxRelease(Nr_expr);
                                                                                                         NrxRelease(Nr_scope);
-                                                                                                        return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3343);
+                                                                                                        return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3347);
                                                                                                     }
                                                                                                     if ((!((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentCanThrow)) {
                                                                                                         NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_ep)->Nr_range, NrxConstString("error propagation '!' used in non-throwing function", 51ULL));
                                                                                                     }
                                                                                                     NrM2x4Nira6Parser4Type* Nr_inner = NrmM2x4Nira8Analyzer15AnalyzerContext_unwrapError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_checkedInner)->Nr_type);
-                                                                                                    NrM2x4Nira6Parser4Type* Nry__rc_t3344 = ((Nr_inner != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_inner)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeVoid)))));
+                                                                                                    NrM2x4Nira6Parser4Type* Nry__rc_t3348 = ((Nr_inner != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_inner)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeVoid)))));
                                                                                                     NrxRelease(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser14ErrorPropagate*)(Nr_expr)))->Nr_type);
-                                                                                                    ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser14ErrorPropagate*)(Nr_expr)))->Nr_type = Nry__rc_t3344;
-                                                                                                    NrM2x4Nira6Parser14ErrorPropagate* Nry__rc_t3345 = ((NrM2x4Nira6Parser14ErrorPropagate*)NrxRetain(((NrM2x4Nira6Parser14ErrorPropagate*)(Nr_expr))));
+                                                                                                    ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser14ErrorPropagate*)(Nr_expr)))->Nr_type = Nry__rc_t3348;
+                                                                                                    NrM2x4Nira6Parser14ErrorPropagate* Nry__rc_t3349 = ((NrM2x4Nira6Parser14ErrorPropagate*)NrxRetain(((NrM2x4Nira6Parser14ErrorPropagate*)(Nr_expr))));
                                                                                                     NrxRelease(Nr_inner);
                                                                                                     NrxRelease(Nr_checkedInner);
                                                                                                     NrxRelease(Nr_ep);
                                                                                                     NrxRelease(Nr_expectedType);
                                                                                                     NrxRelease(Nr_expr);
                                                                                                     NrxRelease(Nr_scope);
-                                                                                                    return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3345);
+                                                                                                    return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3349);
                                                                                                 } else {
                                                                                                     if ((Nr_expr != NULL && NrxIsSubclass(((NrxObject*)Nr_expr)->type_info, &Nrti_NrM2x4Nira6Parser7ErrorOr))) {
                                                                                                         NrM2x4Nira6Parser7ErrorOr* Nr_eo = ((NrM2x4Nira6Parser7ErrorOr*)NrxRetain(((NrM2x4Nira6Parser7ErrorOr*)(Nr_expr))));
                                                                                                         NrM2x4Nira6Parser4Node* Nr_checkedInner = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser7ErrorOr*)Nr_eo)->Nr_expr, NULL);
-                                                                                                        NrM2x4Nira6Parser4Node* Nry__rc_t3346 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_checkedInner));
+                                                                                                        NrM2x4Nira6Parser4Node* Nry__rc_t3350 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_checkedInner));
                                                                                                         NrxRelease(((NrM2x4Nira6Parser7ErrorOr*)Nr_eo)->Nr_expr);
-                                                                                                        ((NrM2x4Nira6Parser7ErrorOr*)Nr_eo)->Nr_expr = Nry__rc_t3346;
+                                                                                                        ((NrM2x4Nira6Parser7ErrorOr*)Nr_eo)->Nr_expr = Nry__rc_t3350;
                                                                                                         if ((!NrmM2x4Nira8Analyzer15AnalyzerContext_isErrorType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_checkedInner)->Nr_type))) {
                                                                                                             NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_eo)->Nr_range, NrxConstString("cannot use 'or' on expression that does not return an error", 59ULL));
-                                                                                                            NrM2x4Nira6Parser4Type* Nry__rc_t3347 = ((((NrM2x4Nira6Parser4Node*)Nr_checkedInner)->Nr_type != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser4Node*)Nr_checkedInner)->Nr_type)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown)))));
+                                                                                                            NrM2x4Nira6Parser4Type* Nry__rc_t3351 = ((((NrM2x4Nira6Parser4Node*)Nr_checkedInner)->Nr_type != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser4Node*)Nr_checkedInner)->Nr_type)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown)))));
                                                                                                             NrxRelease(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser7ErrorOr*)(Nr_expr)))->Nr_type);
-                                                                                                            ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser7ErrorOr*)(Nr_expr)))->Nr_type = Nry__rc_t3347;
+                                                                                                            ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser7ErrorOr*)(Nr_expr)))->Nr_type = Nry__rc_t3351;
                                                                                                         } else {
                                                                                                             NrM2x4Nira6Parser4Type* Nr_inner = NrmM2x4Nira8Analyzer15AnalyzerContext_unwrapError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_checkedInner)->Nr_type);
-                                                                                                            NrM2x4Nira6Parser4Type* Nry__rc_t3348 = ((Nr_inner != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_inner)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeVoid)))));
+                                                                                                            NrM2x4Nira6Parser4Type* Nry__rc_t3352 = ((Nr_inner != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_inner)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeVoid)))));
                                                                                                             NrxRelease(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser7ErrorOr*)(Nr_expr)))->Nr_type);
-                                                                                                            ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser7ErrorOr*)(Nr_expr)))->Nr_type = Nry__rc_t3348;
+                                                                                                            ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser7ErrorOr*)(Nr_expr)))->Nr_type = Nry__rc_t3352;
                                                                                                             NrxRelease(Nr_inner);
                                                                                                         }
                                                                                                         NrmM2x4Nira8Analyzer13PassTypeCheck_checkErrorOrHandler((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser7ErrorOr*)Nr_eo)->Nr_handler);
-                                                                                                        NrM2x4Nira6Parser7ErrorOr* Nry__rc_t3349 = ((NrM2x4Nira6Parser7ErrorOr*)NrxRetain(((NrM2x4Nira6Parser7ErrorOr*)(Nr_expr))));
+                                                                                                        NrM2x4Nira6Parser7ErrorOr* Nry__rc_t3353 = ((NrM2x4Nira6Parser7ErrorOr*)NrxRetain(((NrM2x4Nira6Parser7ErrorOr*)(Nr_expr))));
                                                                                                         NrxRelease(Nr_checkedInner);
                                                                                                         NrxRelease(Nr_eo);
                                                                                                         NrxRelease(Nr_expectedType);
                                                                                                         NrxRelease(Nr_expr);
                                                                                                         NrxRelease(Nr_scope);
-                                                                                                        return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3349);
+                                                                                                        return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3353);
                                                                                                     } else {
                                                                                                         if ((Nr_expr != NULL && NrxIsSubclass(((NrxObject*)Nr_expr)->type_info, &Nrti_NrM2x4Nira6Parser9AwaitExpr))) {
                                                                                                             NrM2x4Nira6Parser9AwaitExpr* Nr_ae = ((NrM2x4Nira6Parser9AwaitExpr*)NrxRetain(((NrM2x4Nira6Parser9AwaitExpr*)(Nr_expr))));
-                                                                                                            NrM2x4Nira6Parser4Node* Nry__rc_t3350 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser9AwaitExpr*)Nr_ae)->Nr_expr, NULL);
+                                                                                                            NrM2x4Nira6Parser4Node* Nry__rc_t3354 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser9AwaitExpr*)Nr_ae)->Nr_expr, NULL);
                                                                                                             NrxRelease(((NrM2x4Nira6Parser9AwaitExpr*)Nr_ae)->Nr_expr);
-                                                                                                            ((NrM2x4Nira6Parser9AwaitExpr*)Nr_ae)->Nr_expr = Nry__rc_t3350;
+                                                                                                            ((NrM2x4Nira6Parser9AwaitExpr*)Nr_ae)->Nr_expr = Nry__rc_t3354;
                                                                                                             NrM2x4Nira6Parser4Type* Nr_inner = NrmM2x4Nira8Analyzer13PassTypeCheck_unwrapTaskInnerType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9AwaitExpr*)Nr_ae)->Nr_expr)->Nr_type);
                                                                                                             if ((Nr_inner == NULL)) {
-                                                                                                                Nr_String Nry__rc_t3351 = NrM2x4Nira6Parser12typeToString(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9AwaitExpr*)Nr_ae)->Nr_expr)->Nr_type);
-                                                                                                                Nr_String Nry__rc_t3352 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxConstString("cannot await non-task type '", 28ULL), NrxConstString("", 0ULL), false, false), Nry__rc_t3351, true, false), NrxConstString("'", 1ULL), true, false);
-                                                                                                                NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_ae)->Nr_range, Nry__rc_t3352);
-                                                                                                                Nrrr6String(Nry__rc_t3352);
-                                                                                                                Nrrr6String(Nry__rc_t3351);
-                                                                                                                NrM2x4Nira6Parser4Type* Nry__rc_t3353 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
+                                                                                                                Nr_String Nry__rc_t3355 = NrM2x4Nira6Parser12typeToString(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9AwaitExpr*)Nr_ae)->Nr_expr)->Nr_type);
+                                                                                                                Nr_String Nry__rc_t3356 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxConstString("cannot await non-task type '", 28ULL), NrxConstString("", 0ULL), false, false), Nry__rc_t3355, true, false), NrxConstString("'", 1ULL), true, false);
+                                                                                                                NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_ae)->Nr_range, Nry__rc_t3356);
+                                                                                                                Nrrr6String(Nry__rc_t3356);
+                                                                                                                Nrrr6String(Nry__rc_t3355);
+                                                                                                                NrM2x4Nira6Parser4Type* Nry__rc_t3357 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
                                                                                                                 NrxRelease(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9AwaitExpr*)(Nr_expr)))->Nr_type);
-                                                                                                                ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9AwaitExpr*)(Nr_expr)))->Nr_type = Nry__rc_t3353;
+                                                                                                                ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9AwaitExpr*)(Nr_expr)))->Nr_type = Nry__rc_t3357;
                                                                                                             } else {
                                                                                                                 Nr_Bool Nr_isVoidInner = ((Nr_inner != NULL && NrxIsSubclass(((NrxObject*)Nr_inner)->type_info, &Nrti_NrM2x4Nira6Parser8UnitType)) && NrxStringEq(((NrM2x4Nira6Parser8UnitType*)((NrM2x4Nira6Parser8UnitType*)(Nr_inner)))->Nr_symbol, NrxConstString("Void", 4ULL)));
                                                                                                                 NrM2x4Nira6Parser4Type* Nr_matInner = (Nr_isVoidInner ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeBool)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_inner)))));
-                                                                                                                NrM2x4Nira6Parser8UnitType* Nry__rc_t3354 = NrnM2x4Nira6Parser8UnitType(NrxConstString("Task", 4ULL));
-                                                                                                                NrAM2x4Nira6Parser4Type Nry__rc_t3355 = NryMkarr_NryTmp802(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_matInner)));
-                                                                                                                NrM2x4Nira6Parser11GenericType* Nry__rc_t3356 = NrnM2x4Nira6Parser11GenericType(((NrM2x4Nira6Parser4Type*)Nry__rc_t3354), Nry__rc_t3355);
-                                                                                                                NrmM2x4Nira8Analyzer13PassTypeCheck_ensureMaterializedType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser4Type*)Nry__rc_t3356), ((NrM2x4Nira6Parser4Node*)Nr_ae)->Nr_range);
-                                                                                                                NrxRelease(Nry__rc_t3356);
-                                                                                                                NrrrAM2x4Nira6Parser4Type(Nry__rc_t3355);
-                                                                                                                NrxRelease(Nry__rc_t3354);
-                                                                                                                NrM2x4Nira6Parser4Type* Nry__rc_t3357 = (Nr_isVoidInner ? ((NrM2x4Nira6Parser4Type*)(NULL)) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_inner)))));
-                                                                                                                NrM2x4Nira6Parser4Type* Nry__rc_t3358 = ((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser9ErrorType(Nry__rc_t3357));
+                                                                                                                NrM2x4Nira6Parser8UnitType* Nry__rc_t3358 = NrnM2x4Nira6Parser8UnitType(NrxConstString("Task", 4ULL));
+                                                                                                                NrAM2x4Nira6Parser4Type Nry__rc_t3359 = NryMkarr_NryTmp802(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_matInner)));
+                                                                                                                NrM2x4Nira6Parser11GenericType* Nry__rc_t3360 = NrnM2x4Nira6Parser11GenericType(((NrM2x4Nira6Parser4Type*)Nry__rc_t3358), Nry__rc_t3359);
+                                                                                                                NrmM2x4Nira8Analyzer13PassTypeCheck_ensureMaterializedType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser4Type*)Nry__rc_t3360), ((NrM2x4Nira6Parser4Node*)Nr_ae)->Nr_range);
+                                                                                                                NrxRelease(Nry__rc_t3360);
+                                                                                                                NrrrAM2x4Nira6Parser4Type(Nry__rc_t3359);
+                                                                                                                NrxRelease(Nry__rc_t3358);
+                                                                                                                NrM2x4Nira6Parser4Type* Nry__rc_t3361 = (Nr_isVoidInner ? ((NrM2x4Nira6Parser4Type*)(NULL)) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_inner)))));
+                                                                                                                NrM2x4Nira6Parser4Type* Nry__rc_t3362 = ((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser9ErrorType(Nry__rc_t3361));
                                                                                                                 NrxRelease(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9AwaitExpr*)(Nr_expr)))->Nr_type);
-                                                                                                                ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9AwaitExpr*)(Nr_expr)))->Nr_type = Nry__rc_t3358;
-                                                                                                                NrxRelease(Nry__rc_t3357);
+                                                                                                                ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9AwaitExpr*)(Nr_expr)))->Nr_type = Nry__rc_t3362;
+                                                                                                                NrxRelease(Nry__rc_t3361);
                                                                                                                 NrxRelease(Nr_matInner);
                                                                                                             }
-                                                                                                            NrM2x4Nira6Parser9AwaitExpr* Nry__rc_t3359 = ((NrM2x4Nira6Parser9AwaitExpr*)NrxRetain(((NrM2x4Nira6Parser9AwaitExpr*)(Nr_expr))));
+                                                                                                            NrM2x4Nira6Parser9AwaitExpr* Nry__rc_t3363 = ((NrM2x4Nira6Parser9AwaitExpr*)NrxRetain(((NrM2x4Nira6Parser9AwaitExpr*)(Nr_expr))));
                                                                                                             NrxRelease(Nr_inner);
                                                                                                             NrxRelease(Nr_ae);
                                                                                                             NrxRelease(Nr_expectedType);
                                                                                                             NrxRelease(Nr_expr);
                                                                                                             NrxRelease(Nr_scope);
-                                                                                                            return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3359);
+                                                                                                            return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3363);
                                                                                                         } else {
                                                                                                             if ((Nr_expr != NULL && NrxIsSubclass(((NrxObject*)Nr_expr)->type_info, &Nrti_NrM2x4Nira6Parser2If))) {
-                                                                                                                NrM2x4Nira6Parser4Node* Nry__rc_t3360 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkIf((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser2If*)(Nr_expr)), ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser2If*)(Nr_expr))), Nr_expectedType);
+                                                                                                                NrM2x4Nira6Parser4Node* Nry__rc_t3364 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkIf((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser2If*)(Nr_expr)), ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser2If*)(Nr_expr))), Nr_expectedType);
                                                                                                                 NrxRelease(Nr_expectedType);
                                                                                                                 NrxRelease(Nr_expr);
                                                                                                                 NrxRelease(Nr_scope);
-                                                                                                                return Nry__rc_t3360;
+                                                                                                                return Nry__rc_t3364;
                                                                                                             } else {
                                                                                                                 if ((Nr_expr != NULL && NrxIsSubclass(((NrxObject*)Nr_expr)->type_info, &Nrti_NrM2x4Nira6Parser6Switch))) {
-                                                                                                                    NrM2x4Nira6Parser4Node* Nry__rc_t3361 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkSwitch((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser6Switch*)(Nr_expr)), ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser6Switch*)(Nr_expr))), Nr_expectedType);
+                                                                                                                    NrM2x4Nira6Parser4Node* Nry__rc_t3365 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkSwitch((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser6Switch*)(Nr_expr)), ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser6Switch*)(Nr_expr))), Nr_expectedType);
                                                                                                                     NrxRelease(Nr_expectedType);
                                                                                                                     NrxRelease(Nr_expr);
                                                                                                                     NrxRelease(Nr_scope);
-                                                                                                                    return Nry__rc_t3361;
+                                                                                                                    return Nry__rc_t3365;
                                                                                                                 } else {
-                                                                                                                    NrM2x4Nira6Parser4Type* Nry__rc_t3362 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
+                                                                                                                    NrM2x4Nira6Parser4Type* Nry__rc_t3366 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
                                                                                                                     NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_expr)->Nr_type);
-                                                                                                                    ((NrM2x4Nira6Parser4Node*)Nr_expr)->Nr_type = Nry__rc_t3362;
-                                                                                                                    NrM2x4Nira6Parser4Node* Nry__rc_t3363 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_expr));
+                                                                                                                    ((NrM2x4Nira6Parser4Node*)Nr_expr)->Nr_type = Nry__rc_t3366;
+                                                                                                                    NrM2x4Nira6Parser4Node* Nry__rc_t3367 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_expr));
                                                                                                                     NrxRelease(Nr_expectedType);
                                                                                                                     NrxRelease(Nr_expr);
                                                                                                                     NrxRelease(Nr_scope);
-                                                                                                                    return Nry__rc_t3363;
+                                                                                                                    return Nry__rc_t3367;
                                                                                                                 }
                                                                                                             }
                                                                                                         }
@@ -50135,12 +49566,12 @@ void NrmM2x4Nira8Analyzer13PassTypeCheck_checkErrorOrHandler(NrM2x4Nira8Analyzer
     }
     NrM2x4Nira8Analyzer5Scope* Nr_hScope = NrnM2x4Nira8Analyzer5Scope(NrM2x4Nira8Analyzer9ScopeKind_block, Nr_scope);
     NrM2x4Nira8Analyzer10SymbolInfo* Nr_errVar = NrnM2x4Nira8Analyzer10SymbolInfo(NrxConstString("error", 5ULL), NrM2x4Nira8Analyzer10SymbolKind_var, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser5Block*)(Nr_handler)))->Nr_range);
-    NrM2x4Nira6Parser4Type* Nry__rc_t3364 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeError));
+    NrM2x4Nira6Parser4Type* Nry__rc_t3368 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeError));
     NrxRelease(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_errVar)->Nr_type);
-    ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_errVar)->Nr_type = Nry__rc_t3364;
+    ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_errVar)->Nr_type = Nry__rc_t3368;
     NrmM2x4Nira8Analyzer5Scope_define((NrM2x4Nira8Analyzer5Scope*)Nr_hScope, Nr_errVar);
-    NrM2x4Nira6Parser4Node* Nry__rc_t3365 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkBlockWithScope((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_hScope, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser5Block*)(Nr_handler))));
-    NrxRelease(Nry__rc_t3365);
+    NrM2x4Nira6Parser4Node* Nry__rc_t3369 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkBlockWithScope((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_hScope, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser5Block*)(Nr_handler))));
+    NrxRelease(Nry__rc_t3369);
     NrxRelease(Nr_errVar);
     NrxRelease(Nr_hScope);
     NrxRelease(Nr_handler);
@@ -50156,12 +49587,12 @@ NrM2x4Nira6Parser4Type* NrmM2x4Nira8Analyzer13PassTypeCheck_unwrapTaskInnerType(
     while (((Nr_curT != NULL) && (Nr_guard < 32LL))) {
         Nr_guard = (Nr_guard + 1LL);
         if (((((Nr_curT != NULL && NrxIsSubclass(((NrxObject*)Nr_curT)->type_info, &Nrti_NrM2x4Nira6Parser11GenericType)) && (((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_curT)))->Nr_baseType != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_curT)))->Nr_baseType)->type_info, &Nrti_NrM2x4Nira6Parser8UnitType))) && NrxStringEq(((NrM2x4Nira6Parser8UnitType*)((NrM2x4Nira6Parser8UnitType*)(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_curT)))->Nr_baseType)))->Nr_symbol, NrxConstString("Task", 4ULL))) && (NrAM2x4Nira6Parser4Type_count(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_curT)))->Nr_args) == 1LL))) {
-            NrM2x4Nira6Parser4Type* Nry__rc_t3366 = ((NrM2x4Nira6Parser4Type*)NrxRetain(NrAM2x4Nira6Parser4Type_get(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_curT)))->Nr_args, 0LL)));
+            NrM2x4Nira6Parser4Type* Nry__rc_t3370 = ((NrM2x4Nira6Parser4Type*)NrxRetain(NrAM2x4Nira6Parser4Type_get(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_curT)))->Nr_args, 0LL)));
             NrxRelease(Nr_curScope);
             NrxRelease(Nr_curT);
             NrxRelease(Nr_t);
             NrxRelease(Nr_scope);
-            return Nry__rc_t3366;
+            return Nry__rc_t3370;
         }
         NrM2x4Nira8Analyzer10SymbolInfo* Nr_sym = NrmM2x4Nira8Analyzer15AnalyzerContext_resolveTypeSymbol((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_curT, Nr_curScope);
         if ((((Nr_sym == NULL) || (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_declNode == NULL)) || (!((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_declNode != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_declNode)->type_info, &Nrti_NrM2x4Nira6Parser9ClassDecl)))))) {
@@ -50176,13 +49607,13 @@ NrM2x4Nira6Parser4Type* NrmM2x4Nira8Analyzer13PassTypeCheck_unwrapTaskInnerType(
         }
         NrM2x4Nira8Analyzer5Scope* Nr_ds = NrmM2x4Nira8Analyzer10SymbolInfo_getDeclScope((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym);
         if ((Nr_ds != NULL)) {
-            NrM2x4Nira8Analyzer5Scope* Nry__rc_t3367 = ((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_ds));
+            NrM2x4Nira8Analyzer5Scope* Nry__rc_t3371 = ((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_ds));
             NrxRelease(Nr_curScope);
-            Nr_curScope = Nry__rc_t3367;
+            Nr_curScope = Nry__rc_t3371;
         }
-        NrM2x4Nira6Parser4Type* Nry__rc_t3368 = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_baseType)->Nr_type, Nr_curScope);
+        NrM2x4Nira6Parser4Type* Nry__rc_t3372 = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_baseType)->Nr_type, Nr_curScope);
         NrxRelease(Nr_curT);
-        Nr_curT = Nry__rc_t3368;
+        Nr_curT = Nry__rc_t3372;
         NrxRelease(Nr_ds);
         NrxRelease(Nr_cl);
         NrxRelease(Nr_sym);
@@ -50201,54 +49632,54 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkListLiteral(NrM
     Nr_expectedType = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_expectedType));
     NrM2x4Nira6Parser4Type* Nr_exp = ((Nr_expectedType != NULL) ? ((NrM2x4Nira6Parser4Type*)(NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_expectedType, Nr_scope))) : ((NrM2x4Nira6Parser4Type*)(NULL)));
     if (((Nr_exp != NULL) && (Nr_exp != NULL && NrxIsSubclass(((NrxObject*)Nr_exp)->type_info, &Nrti_NrM2x4Nira6Parser12OptionalType)))) {
-        NrM2x4Nira6Parser4Type* Nry__rc_t3369 = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser12OptionalType*)(((NrM2x4Nira6Parser12OptionalType*)(Nr_exp))))->Nr_inner, Nr_scope);
+        NrM2x4Nira6Parser4Type* Nry__rc_t3373 = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser12OptionalType*)(((NrM2x4Nira6Parser12OptionalType*)(Nr_exp))))->Nr_inner, Nr_scope);
         NrxRelease(Nr_exp);
-        Nr_exp = Nry__rc_t3369;
+        Nr_exp = Nry__rc_t3373;
     }
     Nr_Bool Nr_isFlagsTarget = ((Nr_exp != NULL) && NrmM2x4Nira8Analyzer15AnalyzerContext_isFlagsType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_exp));
     NrM2x4Nira6Parser4Type* Nr_expElem = NULL;
     if (Nr_isFlagsTarget) {
-        NrM2x4Nira6Parser4Type* Nry__rc_t3370 = NrmM2x4Nira8Analyzer15AnalyzerContext_getFlagsEnumType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_exp);
+        NrM2x4Nira6Parser4Type* Nry__rc_t3374 = NrmM2x4Nira8Analyzer15AnalyzerContext_getFlagsEnumType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_exp);
         NrxRelease(Nr_expElem);
-        Nr_expElem = Nry__rc_t3370;
+        Nr_expElem = Nry__rc_t3374;
     } else {
         if (((Nr_exp != NULL) && NrmM2x4Nira8Analyzer15AnalyzerContext_isArrayType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_exp))) {
-            NrM2x4Nira6Parser4Type* Nry__rc_t3371 = NrmM2x4Nira8Analyzer15AnalyzerContext_getArrayElement((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_exp);
+            NrM2x4Nira6Parser4Type* Nry__rc_t3375 = NrmM2x4Nira8Analyzer15AnalyzerContext_getArrayElement((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_exp);
             NrxRelease(Nr_expElem);
-            Nr_expElem = Nry__rc_t3371;
+            Nr_expElem = Nry__rc_t3375;
         }
     }
     if ((NrAM2x4Nira6Parser4Node_count(((NrM2x4Nira6Parser11ListLiteral*)Nr_list)->Nr_items) == 0LL)) {
         if ((Nr_isFlagsTarget && (Nr_exp != NULL))) {
-            NrM2x4Nira6Parser4Type* Nry__rc_t3372 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_exp));
+            NrM2x4Nira6Parser4Type* Nry__rc_t3376 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_exp));
             NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-            ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3372;
+            ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3376;
             NrmM2x4Nira8Analyzer13PassTypeCheck_ensureMaterializedType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type, ((NrM2x4Nira6Parser4Node*)Nr_list)->Nr_range);
         } else {
             if ((Nr_expElem != NULL)) {
-                NrM2x4Nira6Parser8UnitType* Nry__rc_t3373 = NrnM2x4Nira6Parser8UnitType(NrxConstString("Array", 5ULL));
-                NrAM2x4Nira6Parser4Type Nry__rc_t3374 = NryMkarr_NryTmp803(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_expElem)));
-                NrM2x4Nira6Parser4Type* Nry__rc_t3375 = ((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser11GenericType(((NrM2x4Nira6Parser4Type*)Nry__rc_t3373), Nry__rc_t3374));
+                NrM2x4Nira6Parser8UnitType* Nry__rc_t3377 = NrnM2x4Nira6Parser8UnitType(NrxConstString("Array", 5ULL));
+                NrAM2x4Nira6Parser4Type Nry__rc_t3378 = NryMkarr_NryTmp803(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_expElem)));
+                NrM2x4Nira6Parser4Type* Nry__rc_t3379 = ((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser11GenericType(((NrM2x4Nira6Parser4Type*)Nry__rc_t3377), Nry__rc_t3378));
                 NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-                ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3375;
-                NrrrAM2x4Nira6Parser4Type(Nry__rc_t3374);
-                NrxRelease(Nry__rc_t3373);
+                ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3379;
+                NrrrAM2x4Nira6Parser4Type(Nry__rc_t3378);
+                NrxRelease(Nry__rc_t3377);
                 NrmM2x4Nira8Analyzer13PassTypeCheck_ensureMaterializedType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type, ((NrM2x4Nira6Parser4Node*)Nr_list)->Nr_range);
             } else {
                 NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_list)->Nr_range, NrxConstString("cannot infer element type of empty array literal", 48ULL));
-                NrM2x4Nira6Parser4Type* Nry__rc_t3376 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
+                NrM2x4Nira6Parser4Type* Nry__rc_t3380 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
                 NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-                ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3376;
+                ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3380;
             }
         }
-        NrM2x4Nira6Parser4Node* Nry__rc_t3377 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+        NrM2x4Nira6Parser4Node* Nry__rc_t3381 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
         NrxRelease(Nr_expElem);
         NrxRelease(Nr_exp);
         NrxRelease(Nr_expectedType);
         NrxRelease(Nr_orig);
         NrxRelease(Nr_list);
         NrxRelease(Nr_scope);
-        return Nry__rc_t3377;
+        return Nry__rc_t3381;
     }
     NrM2x4Nira6Parser4Type* Nr_elemType = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_expElem));
     Nr_Int Nr_i = 0LL;
@@ -50256,9 +49687,9 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkListLiteral(NrM
         NrM2x4Nira6Parser4Node* Nr_item = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, NrAM2x4Nira6Parser4Node_get(((NrM2x4Nira6Parser11ListLiteral*)Nr_list)->Nr_items, Nr_i), Nr_elemType);
         NrAM2x4Nira6Parser4Node_set(NrAM2x4Nira6Parser4Node_uniq(&(((NrM2x4Nira6Parser11ListLiteral*)Nr_list)->Nr_items)), Nr_i, ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_item)));
         if ((Nr_elemType == NULL)) {
-            NrM2x4Nira6Parser4Type* Nry__rc_t3378 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser4Node*)Nr_item)->Nr_type));
+            NrM2x4Nira6Parser4Type* Nry__rc_t3382 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser4Node*)Nr_item)->Nr_type));
             NrxRelease(Nr_elemType);
-            Nr_elemType = Nry__rc_t3378;
+            Nr_elemType = Nry__rc_t3382;
         } else {
             if ((!NrmM2x4Nira8Analyzer15AnalyzerContext_isAssignable((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_elemType, ((NrM2x4Nira6Parser4Node*)Nr_item)->Nr_type, Nr_item))) {
                 NrmM2x4Nira8Analyzer13PassTypeCheck_reportTypeMismatch((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, ((NrM2x4Nira6Parser4Node*)Nr_item)->Nr_range, Nr_elemType, ((NrM2x4Nira6Parser4Node*)Nr_item)->Nr_type);
@@ -50270,22 +49701,22 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkListLiteral(NrM
         NrxRelease(Nr_item);
     }
     if ((Nr_isFlagsTarget && (Nr_exp != NULL))) {
-        NrM2x4Nira6Parser4Type* Nry__rc_t3379 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_exp));
+        NrM2x4Nira6Parser4Type* Nry__rc_t3383 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_exp));
         NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3379;
+        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3383;
     } else {
         NrM2x4Nira6Parser4Type* Nr_finalElem = ((Nr_elemType != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_elemType)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown)))));
-        NrM2x4Nira6Parser8UnitType* Nry__rc_t3380 = NrnM2x4Nira6Parser8UnitType(NrxConstString("Array", 5ULL));
-        NrAM2x4Nira6Parser4Type Nry__rc_t3381 = NryMkarr_NryTmp804(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_finalElem)));
-        NrM2x4Nira6Parser4Type* Nry__rc_t3382 = ((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser11GenericType(((NrM2x4Nira6Parser4Type*)Nry__rc_t3380), Nry__rc_t3381));
+        NrM2x4Nira6Parser8UnitType* Nry__rc_t3384 = NrnM2x4Nira6Parser8UnitType(NrxConstString("Array", 5ULL));
+        NrAM2x4Nira6Parser4Type Nry__rc_t3385 = NryMkarr_NryTmp804(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_finalElem)));
+        NrM2x4Nira6Parser4Type* Nry__rc_t3386 = ((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser11GenericType(((NrM2x4Nira6Parser4Type*)Nry__rc_t3384), Nry__rc_t3385));
         NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3382;
-        NrrrAM2x4Nira6Parser4Type(Nry__rc_t3381);
-        NrxRelease(Nry__rc_t3380);
+        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3386;
+        NrrrAM2x4Nira6Parser4Type(Nry__rc_t3385);
+        NrxRelease(Nry__rc_t3384);
         NrxRelease(Nr_finalElem);
     }
     NrmM2x4Nira8Analyzer13PassTypeCheck_ensureMaterializedType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type, ((NrM2x4Nira6Parser4Node*)Nr_list)->Nr_range);
-    NrM2x4Nira6Parser4Node* Nry__rc_t3383 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+    NrM2x4Nira6Parser4Node* Nry__rc_t3387 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
     NrxRelease(Nr_elemType);
     NrxRelease(Nr_expElem);
     NrxRelease(Nr_exp);
@@ -50293,7 +49724,7 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkListLiteral(NrM
     NrxRelease(Nr_orig);
     NrxRelease(Nr_list);
     NrxRelease(Nr_scope);
-    return Nry__rc_t3383;
+    return Nry__rc_t3387;
 }
 
 NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkHashTableLiteral(NrM2x4Nira8Analyzer13PassTypeCheck* Nr_self, NrM2x4Nira8Analyzer5Scope* Nr_scope, NrM2x4Nira6Parser16HashTableLiteral* Nr_ht, NrM2x4Nira6Parser4Node* Nr_orig, NrM2x4Nira6Parser4Type* Nr_expectedType) {
@@ -50305,30 +49736,30 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkHashTableLitera
     NrM2x4Nira6Parser4Type* Nr_expKey = NULL;
     NrM2x4Nira6Parser4Type* Nr_expVal = NULL;
     if (((Nr_exp != NULL) && NrmM2x4Nira8Analyzer15AnalyzerContext_isHashTableType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_exp))) {
-        NrM2x4Nira6Parser4Type* Nry__rc_t3384 = NrmM2x4Nira8Analyzer15AnalyzerContext_getHashTableKey((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_exp);
+        NrM2x4Nira6Parser4Type* Nry__rc_t3388 = NrmM2x4Nira8Analyzer15AnalyzerContext_getHashTableKey((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_exp);
         NrxRelease(Nr_expKey);
-        Nr_expKey = Nry__rc_t3384;
-        NrM2x4Nira6Parser4Type* Nry__rc_t3385 = NrmM2x4Nira8Analyzer15AnalyzerContext_getHashTableValue((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_exp);
+        Nr_expKey = Nry__rc_t3388;
+        NrM2x4Nira6Parser4Type* Nry__rc_t3389 = NrmM2x4Nira8Analyzer15AnalyzerContext_getHashTableValue((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_exp);
         NrxRelease(Nr_expVal);
-        Nr_expVal = Nry__rc_t3385;
+        Nr_expVal = Nry__rc_t3389;
     }
     if ((NrAM2x4Nira6Parser14HashTableEntry_count(((NrM2x4Nira6Parser16HashTableLiteral*)Nr_ht)->Nr_entries) == 0LL)) {
         if (((Nr_expKey != NULL) && (Nr_expVal != NULL))) {
-            NrM2x4Nira6Parser8UnitType* Nry__rc_t3386 = NrnM2x4Nira6Parser8UnitType(NrxConstString("HashTable", 9ULL));
-            NrAM2x4Nira6Parser4Type Nry__rc_t3387 = NryMkarr_NryTmp805(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_expKey)), ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_expVal)));
-            NrM2x4Nira6Parser4Type* Nry__rc_t3388 = ((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser11GenericType(((NrM2x4Nira6Parser4Type*)Nry__rc_t3386), Nry__rc_t3387));
+            NrM2x4Nira6Parser8UnitType* Nry__rc_t3390 = NrnM2x4Nira6Parser8UnitType(NrxConstString("HashTable", 9ULL));
+            NrAM2x4Nira6Parser4Type Nry__rc_t3391 = NryMkarr_NryTmp805(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_expKey)), ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_expVal)));
+            NrM2x4Nira6Parser4Type* Nry__rc_t3392 = ((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser11GenericType(((NrM2x4Nira6Parser4Type*)Nry__rc_t3390), Nry__rc_t3391));
             NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-            ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3388;
-            NrrrAM2x4Nira6Parser4Type(Nry__rc_t3387);
-            NrxRelease(Nry__rc_t3386);
+            ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3392;
+            NrrrAM2x4Nira6Parser4Type(Nry__rc_t3391);
+            NrxRelease(Nry__rc_t3390);
             NrmM2x4Nira8Analyzer13PassTypeCheck_ensureMaterializedType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type, ((NrM2x4Nira6Parser4Node*)Nr_ht)->Nr_range);
         } else {
             NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_ht)->Nr_range, NrxConstString("cannot infer key/value types of empty hashtable literal", 55ULL));
-            NrM2x4Nira6Parser4Type* Nry__rc_t3389 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
+            NrM2x4Nira6Parser4Type* Nry__rc_t3393 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
             NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-            ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3389;
+            ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3393;
         }
-        NrM2x4Nira6Parser4Node* Nry__rc_t3390 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+        NrM2x4Nira6Parser4Node* Nry__rc_t3394 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
         NrxRelease(Nr_expVal);
         NrxRelease(Nr_expKey);
         NrxRelease(Nr_exp);
@@ -50336,36 +49767,36 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkHashTableLitera
         NrxRelease(Nr_orig);
         NrxRelease(Nr_ht);
         NrxRelease(Nr_scope);
-        return Nry__rc_t3390;
+        return Nry__rc_t3394;
     }
     NrM2x4Nira6Parser4Type* Nr_kType = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_expKey));
     NrM2x4Nira6Parser4Type* Nr_vType = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_expVal));
-    NrAM2x4Nira6Parser14HashTableEntry Nry__rc_t3391 = NrraAM2x4Nira6Parser14HashTableEntry(((NrM2x4Nira6Parser16HashTableLiteral*)Nr_ht)->Nr_entries);
-    NrAM2x4Nira6Parser14HashTableEntry NryTmp806 = Nry__rc_t3391;
+    NrAM2x4Nira6Parser14HashTableEntry Nry__rc_t3395 = NrraAM2x4Nira6Parser14HashTableEntry(((NrM2x4Nira6Parser16HashTableLiteral*)Nr_ht)->Nr_entries);
+    NrAM2x4Nira6Parser14HashTableEntry NryTmp806 = Nry__rc_t3395;
     Nr_Int NryTmp807 = NrAM2x4Nira6Parser14HashTableEntry_count(NryTmp806);
     for (Nr_Int NryTmp808 = 0; NryTmp808 < NryTmp807; NryTmp808++) {
         NrM2x4Nira6Parser14HashTableEntry* Nr_ent = ((NrM2x4Nira6Parser14HashTableEntry*)NrxRetain(NryTmp806.heap->items[NryTmp808]));
         NrM2x4Nira6Parser4Node* Nr_kNode = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser14HashTableEntry*)Nr_ent)->Nr_key, Nr_kType);
         NrM2x4Nira6Parser4Node* Nr_vNode = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser14HashTableEntry*)Nr_ent)->Nr_value, Nr_vType);
-        NrM2x4Nira6Parser4Node* Nry__rc_t3392 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_kNode));
+        NrM2x4Nira6Parser4Node* Nry__rc_t3396 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_kNode));
         NrxRelease(((NrM2x4Nira6Parser14HashTableEntry*)Nr_ent)->Nr_key);
-        ((NrM2x4Nira6Parser14HashTableEntry*)Nr_ent)->Nr_key = Nry__rc_t3392;
-        NrM2x4Nira6Parser4Node* Nry__rc_t3393 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_vNode));
+        ((NrM2x4Nira6Parser14HashTableEntry*)Nr_ent)->Nr_key = Nry__rc_t3396;
+        NrM2x4Nira6Parser4Node* Nry__rc_t3397 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_vNode));
         NrxRelease(((NrM2x4Nira6Parser14HashTableEntry*)Nr_ent)->Nr_value);
-        ((NrM2x4Nira6Parser14HashTableEntry*)Nr_ent)->Nr_value = Nry__rc_t3393;
+        ((NrM2x4Nira6Parser14HashTableEntry*)Nr_ent)->Nr_value = Nry__rc_t3397;
         if ((Nr_kType == NULL)) {
-            NrM2x4Nira6Parser4Type* Nry__rc_t3394 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser4Node*)Nr_kNode)->Nr_type));
+            NrM2x4Nira6Parser4Type* Nry__rc_t3398 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser4Node*)Nr_kNode)->Nr_type));
             NrxRelease(Nr_kType);
-            Nr_kType = Nry__rc_t3394;
+            Nr_kType = Nry__rc_t3398;
         } else {
             if ((!NrmM2x4Nira8Analyzer15AnalyzerContext_isAssignable((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_kType, ((NrM2x4Nira6Parser4Node*)Nr_kNode)->Nr_type, Nr_kNode))) {
                 NrmM2x4Nira8Analyzer13PassTypeCheck_reportTypeMismatch((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, ((NrM2x4Nira6Parser4Node*)Nr_kNode)->Nr_range, Nr_kType, ((NrM2x4Nira6Parser4Node*)Nr_kNode)->Nr_type);
             }
         }
         if ((Nr_vType == NULL)) {
-            NrM2x4Nira6Parser4Type* Nry__rc_t3395 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser4Node*)Nr_vNode)->Nr_type));
+            NrM2x4Nira6Parser4Type* Nry__rc_t3399 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser4Node*)Nr_vNode)->Nr_type));
             NrxRelease(Nr_vType);
-            Nr_vType = Nry__rc_t3395;
+            Nr_vType = Nry__rc_t3399;
         } else {
             if ((!NrmM2x4Nira8Analyzer15AnalyzerContext_isAssignable((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_vType, ((NrM2x4Nira6Parser4Node*)Nr_vNode)->Nr_type, Nr_vNode))) {
                 NrmM2x4Nira8Analyzer13PassTypeCheck_reportTypeMismatch((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, ((NrM2x4Nira6Parser4Node*)Nr_vNode)->Nr_range, Nr_vType, ((NrM2x4Nira6Parser4Node*)Nr_vNode)->Nr_type);
@@ -50375,18 +49806,18 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkHashTableLitera
         NrxRelease(Nr_kNode);
         NrxRelease(Nr_ent);
     }
-    NrrrAM2x4Nira6Parser14HashTableEntry(Nry__rc_t3391);
+    NrrrAM2x4Nira6Parser14HashTableEntry(Nry__rc_t3395);
     NrM2x4Nira6Parser4Type* Nr_fk = ((Nr_kType != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_kType)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown)))));
     NrM2x4Nira6Parser4Type* Nr_fv = ((Nr_vType != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_vType)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown)))));
-    NrM2x4Nira6Parser8UnitType* Nry__rc_t3396 = NrnM2x4Nira6Parser8UnitType(NrxConstString("HashTable", 9ULL));
-    NrAM2x4Nira6Parser4Type Nry__rc_t3397 = NryMkarr_NryTmp809(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_fk)), ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_fv)));
-    NrM2x4Nira6Parser4Type* Nry__rc_t3398 = ((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser11GenericType(((NrM2x4Nira6Parser4Type*)Nry__rc_t3396), Nry__rc_t3397));
+    NrM2x4Nira6Parser8UnitType* Nry__rc_t3400 = NrnM2x4Nira6Parser8UnitType(NrxConstString("HashTable", 9ULL));
+    NrAM2x4Nira6Parser4Type Nry__rc_t3401 = NryMkarr_NryTmp809(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_fk)), ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_fv)));
+    NrM2x4Nira6Parser4Type* Nry__rc_t3402 = ((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser11GenericType(((NrM2x4Nira6Parser4Type*)Nry__rc_t3400), Nry__rc_t3401));
     NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-    ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3398;
-    NrrrAM2x4Nira6Parser4Type(Nry__rc_t3397);
-    NrxRelease(Nry__rc_t3396);
+    ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3402;
+    NrrrAM2x4Nira6Parser4Type(Nry__rc_t3401);
+    NrxRelease(Nry__rc_t3400);
     NrmM2x4Nira8Analyzer13PassTypeCheck_ensureMaterializedType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type, ((NrM2x4Nira6Parser4Node*)Nr_ht)->Nr_range);
-    NrM2x4Nira6Parser4Node* Nry__rc_t3399 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+    NrM2x4Nira6Parser4Node* Nry__rc_t3403 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
     NrxRelease(Nr_fv);
     NrxRelease(Nr_fk);
     NrxRelease(Nr_vType);
@@ -50398,7 +49829,7 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkHashTableLitera
     NrxRelease(Nr_orig);
     NrxRelease(Nr_ht);
     NrxRelease(Nr_scope);
-    return Nry__rc_t3399;
+    return Nry__rc_t3403;
 }
 
 NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkTupleLiteral(NrM2x4Nira8Analyzer13PassTypeCheck* Nr_self, NrM2x4Nira8Analyzer5Scope* Nr_scope, NrM2x4Nira6Parser12TupleLiteral* Nr_tp, NrM2x4Nira6Parser4Node* Nr_orig, NrM2x4Nira6Parser4Type* Nr_expectedType) {
@@ -50410,8 +49841,8 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkTupleLiteral(Nr
     if (((Nr_exp != NULL) && (Nr_exp != NULL && NrxIsSubclass(((NrxObject*)Nr_exp)->type_info, &Nrti_NrM2x4Nira6Parser9TupleType)))) {
         NrM2x4Nira6Parser9TupleType* Nr_expTuple = ((NrM2x4Nira6Parser9TupleType*)NrxRetain(((NrM2x4Nira6Parser9TupleType*)(Nr_exp))));
         Nr_Bool Nr_allNamed = 1;
-        NrAM2x4Nira6Parser10TupleEntry Nry__rc_t3400 = NrraAM2x4Nira6Parser10TupleEntry(((NrM2x4Nira6Parser12TupleLiteral*)Nr_tp)->Nr_entries);
-        NrAM2x4Nira6Parser10TupleEntry NryTmp810 = Nry__rc_t3400;
+        NrAM2x4Nira6Parser10TupleEntry Nry__rc_t3404 = NrraAM2x4Nira6Parser10TupleEntry(((NrM2x4Nira6Parser12TupleLiteral*)Nr_tp)->Nr_entries);
+        NrAM2x4Nira6Parser10TupleEntry NryTmp810 = Nry__rc_t3404;
         Nr_Int NryTmp811 = NrAM2x4Nira6Parser10TupleEntry_count(NryTmp810);
         for (Nr_Int NryTmp812 = 0; NryTmp812 < NryTmp811; NryTmp812++) {
             NrM2x4Nira6Parser10TupleEntry* Nr_ent = ((NrM2x4Nira6Parser10TupleEntry*)NrxRetain(NryTmp810.heap->items[NryTmp812]));
@@ -50422,39 +49853,39 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkTupleLiteral(Nr
             }
             NrxRelease(Nr_ent);
         }
-        NrrrAM2x4Nira6Parser10TupleEntry(Nry__rc_t3400);
+        NrrrAM2x4Nira6Parser10TupleEntry(Nry__rc_t3404);
         if (Nr_allNamed) {
-            NrAM2x4Nira6Parser10TupleEntry Nry__rc_t3401 = NrraAM2x4Nira6Parser10TupleEntry(((NrM2x4Nira6Parser12TupleLiteral*)Nr_tp)->Nr_entries);
-            NrAM2x4Nira6Parser10TupleEntry NryTmp813 = Nry__rc_t3401;
+            NrAM2x4Nira6Parser10TupleEntry Nry__rc_t3405 = NrraAM2x4Nira6Parser10TupleEntry(((NrM2x4Nira6Parser12TupleLiteral*)Nr_tp)->Nr_entries);
+            NrAM2x4Nira6Parser10TupleEntry NryTmp813 = Nry__rc_t3405;
             Nr_Int NryTmp814 = NrAM2x4Nira6Parser10TupleEntry_count(NryTmp813);
             for (Nr_Int NryTmp815 = 0; NryTmp815 < NryTmp814; NryTmp815++) {
                 NrM2x4Nira6Parser10TupleEntry* Nr_ent = ((NrM2x4Nira6Parser10TupleEntry*)NrxRetain(NryTmp813.heap->items[NryTmp815]));
                 NrM2x4Nira6Parser4Type* Nr_fieldExp = NULL;
                 Nr_Bool Nr_found = 0;
-                NrAM2x4Nira6Parser16TupleTypeElement Nry__rc_t3402 = NrraAM2x4Nira6Parser16TupleTypeElement(((NrM2x4Nira6Parser9TupleType*)Nr_expTuple)->Nr_elements);
-                NrAM2x4Nira6Parser16TupleTypeElement NryTmp816 = Nry__rc_t3402;
+                NrAM2x4Nira6Parser16TupleTypeElement Nry__rc_t3406 = NrraAM2x4Nira6Parser16TupleTypeElement(((NrM2x4Nira6Parser9TupleType*)Nr_expTuple)->Nr_elements);
+                NrAM2x4Nira6Parser16TupleTypeElement NryTmp816 = Nry__rc_t3406;
                 Nr_Int NryTmp817 = NrAM2x4Nira6Parser16TupleTypeElement_count(NryTmp816);
                 for (Nr_Int NryTmp818 = 0; NryTmp818 < NryTmp817; NryTmp818++) {
                     NrM2x4Nira6Parser16TupleTypeElement* Nr_el = ((NrM2x4Nira6Parser16TupleTypeElement*)NrxRetain(NryTmp816.heap->items[NryTmp818]));
                     if (NrxStringEq(((NrM2x4Nira6Parser16TupleTypeElement*)Nr_el)->Nr_name, ((NrM2x4Nira6Parser10TupleEntry*)Nr_ent)->Nr_name)) {
-                        NrM2x4Nira6Parser4Type* Nry__rc_t3403 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser16TupleTypeElement*)Nr_el)->Nr_elemType));
+                        NrM2x4Nira6Parser4Type* Nry__rc_t3407 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser16TupleTypeElement*)Nr_el)->Nr_elemType));
                         NrxRelease(Nr_fieldExp);
-                        Nr_fieldExp = Nry__rc_t3403;
+                        Nr_fieldExp = Nry__rc_t3407;
                         Nr_found = 1;
                         NrxRelease(Nr_el);
                         break;
                     }
                     NrxRelease(Nr_el);
                 }
-                NrrrAM2x4Nira6Parser16TupleTypeElement(Nry__rc_t3402);
+                NrrrAM2x4Nira6Parser16TupleTypeElement(Nry__rc_t3406);
                 NrM2x4Nira6Parser4Node* Nr_valNode = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser10TupleEntry*)Nr_ent)->Nr_value, Nr_fieldExp);
-                NrM2x4Nira6Parser4Node* Nry__rc_t3404 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_valNode));
+                NrM2x4Nira6Parser4Node* Nry__rc_t3408 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_valNode));
                 NrxRelease(((NrM2x4Nira6Parser10TupleEntry*)Nr_ent)->Nr_value);
-                ((NrM2x4Nira6Parser10TupleEntry*)Nr_ent)->Nr_value = Nry__rc_t3404;
+                ((NrM2x4Nira6Parser10TupleEntry*)Nr_ent)->Nr_value = Nry__rc_t3408;
                 if ((!Nr_found)) {
-                    Nr_String Nry__rc_t3405 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxConstString("unknown tuple field '", 21ULL), NrxConstString("", 0ULL), false, false), ((NrM2x4Nira6Parser10TupleEntry*)Nr_ent)->Nr_name, true, false), NrxConstString("'", 1ULL), true, false);
-                    NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_valNode)->Nr_range, Nry__rc_t3405);
-                    Nrrr6String(Nry__rc_t3405);
+                    Nr_String Nry__rc_t3409 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxConstString("unknown tuple field '", 21ULL), NrxConstString("", 0ULL), false, false), ((NrM2x4Nira6Parser10TupleEntry*)Nr_ent)->Nr_name, true, false), NrxConstString("'", 1ULL), true, false);
+                    NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_valNode)->Nr_range, Nry__rc_t3409);
+                    Nrrr6String(Nry__rc_t3409);
                 } else {
                     if ((!NrmM2x4Nira8Analyzer15AnalyzerContext_isAssignable((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_fieldExp, ((NrM2x4Nira6Parser4Node*)Nr_valNode)->Nr_type, Nr_valNode))) {
                         NrmM2x4Nira8Analyzer13PassTypeCheck_reportTypeMismatch((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, ((NrM2x4Nira6Parser4Node*)Nr_valNode)->Nr_range, Nr_fieldExp, ((NrM2x4Nira6Parser4Node*)Nr_valNode)->Nr_type);
@@ -50464,18 +49895,18 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkTupleLiteral(Nr
                 NrxRelease(Nr_fieldExp);
                 NrxRelease(Nr_ent);
             }
-            NrrrAM2x4Nira6Parser10TupleEntry(Nry__rc_t3401);
-            NrM2x4Nira6Parser4Type* Nry__rc_t3406 = ((NrM2x4Nira6Parser4Type*)((NrM2x4Nira6Parser9TupleType*)NrxRetain(((NrM2x4Nira6Parser9TupleType*)(Nr_exp)))));
+            NrrrAM2x4Nira6Parser10TupleEntry(Nry__rc_t3405);
+            NrM2x4Nira6Parser4Type* Nry__rc_t3410 = ((NrM2x4Nira6Parser4Type*)((NrM2x4Nira6Parser9TupleType*)NrxRetain(((NrM2x4Nira6Parser9TupleType*)(Nr_exp)))));
             NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-            ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3406;
-            NrM2x4Nira6Parser4Node* Nry__rc_t3407 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+            ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3410;
+            NrM2x4Nira6Parser4Node* Nry__rc_t3411 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
             NrxRelease(Nr_expTuple);
             NrxRelease(Nr_exp);
             NrxRelease(Nr_expectedType);
             NrxRelease(Nr_orig);
             NrxRelease(Nr_tp);
             NrxRelease(Nr_scope);
-            return Nry__rc_t3407;
+            return Nry__rc_t3411;
         }
         NrxRelease(Nr_expTuple);
     }
@@ -50487,37 +49918,37 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkTupleLiteral(Nr
         if (((Nr_exp != NULL) && (Nr_exp != NULL && NrxIsSubclass(((NrxObject*)Nr_exp)->type_info, &Nrti_NrM2x4Nira6Parser9TupleType)))) {
             NrM2x4Nira6Parser9TupleType* Nr_expTuple = ((NrM2x4Nira6Parser9TupleType*)NrxRetain(((NrM2x4Nira6Parser9TupleType*)(Nr_exp))));
             if ((Nr_i < NrAM2x4Nira6Parser16TupleTypeElement_count(((NrM2x4Nira6Parser9TupleType*)Nr_expTuple)->Nr_elements))) {
-                NrM2x4Nira6Parser4Type* Nry__rc_t3408 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser16TupleTypeElement*)NrAM2x4Nira6Parser16TupleTypeElement_get(((NrM2x4Nira6Parser9TupleType*)Nr_expTuple)->Nr_elements, Nr_i))->Nr_elemType));
+                NrM2x4Nira6Parser4Type* Nry__rc_t3412 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser16TupleTypeElement*)NrAM2x4Nira6Parser16TupleTypeElement_get(((NrM2x4Nira6Parser9TupleType*)Nr_expTuple)->Nr_elements, Nr_i))->Nr_elemType));
                 NrxRelease(Nr_fieldExp);
-                Nr_fieldExp = Nry__rc_t3408;
+                Nr_fieldExp = Nry__rc_t3412;
             }
             NrxRelease(Nr_expTuple);
         }
         NrM2x4Nira6Parser4Node* Nr_valNode = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser10TupleEntry*)Nr_ent)->Nr_value, Nr_fieldExp);
-        NrM2x4Nira6Parser4Node* Nry__rc_t3409 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_valNode));
+        NrM2x4Nira6Parser4Node* Nry__rc_t3413 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_valNode));
         NrxRelease(((NrM2x4Nira6Parser10TupleEntry*)Nr_ent)->Nr_value);
-        ((NrM2x4Nira6Parser10TupleEntry*)Nr_ent)->Nr_value = Nry__rc_t3409;
+        ((NrM2x4Nira6Parser10TupleEntry*)Nr_ent)->Nr_value = Nry__rc_t3413;
         NrM2x4Nira6Parser4Type* Nr_valType = ((((NrM2x4Nira6Parser4Node*)Nr_valNode)->Nr_type != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser4Node*)Nr_valNode)->Nr_type)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown)))));
-        NrM2x4Nira6Parser16TupleTypeElement* Nry__rc_t3410 = NrnM2x4Nira6Parser16TupleTypeElement(((NrM2x4Nira6Parser10TupleEntry*)Nr_ent)->Nr_name, Nr_valType, NULL);
-        NrAM2x4Nira6Parser16TupleTypeElement_append(NrAM2x4Nira6Parser16TupleTypeElement_uniq(&(Nr_els)), Nry__rc_t3410);
-        NrxRelease(Nry__rc_t3410);
+        NrM2x4Nira6Parser16TupleTypeElement* Nry__rc_t3414 = NrnM2x4Nira6Parser16TupleTypeElement(((NrM2x4Nira6Parser10TupleEntry*)Nr_ent)->Nr_name, Nr_valType, NULL);
+        NrAM2x4Nira6Parser16TupleTypeElement_append(NrAM2x4Nira6Parser16TupleTypeElement_uniq(&(Nr_els)), Nry__rc_t3414);
+        NrxRelease(Nry__rc_t3414);
         Nr_i = (Nr_i + 1LL);
         NrxRelease(Nr_valType);
         NrxRelease(Nr_valNode);
         NrxRelease(Nr_fieldExp);
         NrxRelease(Nr_ent);
     }
-    NrM2x4Nira6Parser4Type* Nry__rc_t3411 = ((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser9TupleType(Nr_els));
+    NrM2x4Nira6Parser4Type* Nry__rc_t3415 = ((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser9TupleType(Nr_els));
     NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-    ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3411;
-    NrM2x4Nira6Parser4Node* Nry__rc_t3412 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+    ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3415;
+    NrM2x4Nira6Parser4Node* Nry__rc_t3416 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
     NrrrAM2x4Nira6Parser16TupleTypeElement(Nr_els);
     NrxRelease(Nr_exp);
     NrxRelease(Nr_expectedType);
     NrxRelease(Nr_orig);
     NrxRelease(Nr_tp);
     NrxRelease(Nr_scope);
-    return Nry__rc_t3412;
+    return Nry__rc_t3416;
 }
 
 NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkClosureLiteral(NrM2x4Nira8Analyzer13PassTypeCheck* Nr_self, NrM2x4Nira8Analyzer5Scope* Nr_scope, NrM2x4Nira6Parser14ClosureLiteral* Nr_cl, NrM2x4Nira6Parser4Node* Nr_orig, NrM2x4Nira6Parser4Type* Nr_expectedType) {
@@ -50530,17 +49961,17 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkClosureLiteral(
     if ((Nr_expectedType != NULL)) {
         NrM2x4Nira6Parser4Type* Nr_exp = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_expectedType, Nr_scope);
         if ((Nr_exp != NULL && NrxIsSubclass(((NrxObject*)Nr_exp)->type_info, &Nrti_NrM2x4Nira6Parser12OptionalType))) {
-            NrM2x4Nira6Parser4Type* Nry__rc_t3413 = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser12OptionalType*)(((NrM2x4Nira6Parser12OptionalType*)(Nr_exp))))->Nr_inner, Nr_scope);
+            NrM2x4Nira6Parser4Type* Nry__rc_t3417 = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser12OptionalType*)(((NrM2x4Nira6Parser12OptionalType*)(Nr_exp))))->Nr_inner, Nr_scope);
             NrxRelease(Nr_exp);
-            Nr_exp = Nry__rc_t3413;
+            Nr_exp = Nry__rc_t3417;
         }
         if ((Nr_exp != NULL && NrxIsSubclass(((NrxObject*)Nr_exp)->type_info, &Nrti_NrM2x4Nira6Parser11ClosureType))) {
-            NrAM2x4Nira6Parser4Type Nry__rc_t3414 = NrraAM2x4Nira6Parser4Type(((NrM2x4Nira6Parser11ClosureType*)((NrM2x4Nira6Parser11ClosureType*)(Nr_exp)))->Nr_params);
+            NrAM2x4Nira6Parser4Type Nry__rc_t3418 = NrraAM2x4Nira6Parser4Type(((NrM2x4Nira6Parser11ClosureType*)((NrM2x4Nira6Parser11ClosureType*)(Nr_exp)))->Nr_params);
             NrrrAM2x4Nira6Parser4Type(Nr_expParams);
-            Nr_expParams = Nry__rc_t3414;
-            NrM2x4Nira6Parser4Type* Nry__rc_t3415 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser11ClosureType*)((NrM2x4Nira6Parser11ClosureType*)(Nr_exp)))->Nr_returnType));
+            Nr_expParams = Nry__rc_t3418;
+            NrM2x4Nira6Parser4Type* Nry__rc_t3419 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser11ClosureType*)((NrM2x4Nira6Parser11ClosureType*)(Nr_exp)))->Nr_returnType));
             NrxRelease(Nr_expRet);
-            Nr_expRet = Nry__rc_t3415;
+            Nr_expRet = Nry__rc_t3419;
         } else {
             if ((Nr_exp != NULL && NrxIsSubclass(((NrxObject*)Nr_exp)->type_info, &Nrti_NrM2x4Nira6Parser11GenericType))) {
                 if ((((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_exp)))->Nr_baseType != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_exp)))->Nr_baseType)->type_info, &Nrti_NrM2x4Nira6Parser10MemberType))) {
@@ -50551,9 +49982,9 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkClosureLiteral(
                             NrAM2x4Nira6Parser4Type_append(NrAM2x4Nira6Parser4Type_uniq(&(Nr_expParams)), NrAM2x4Nira6Parser4Type_get(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_exp)))->Nr_args, Nr_j));
                             Nr_j = (Nr_j + 1LL);
                         }
-                        NrM2x4Nira6Parser4Type* Nry__rc_t3416 = ((NrM2x4Nira6Parser4Type*)NrxRetain(NrAM2x4Nira6Parser4Type_get(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_exp)))->Nr_args, (NrAM2x4Nira6Parser4Type_count(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_exp)))->Nr_args) - 1LL))));
+                        NrM2x4Nira6Parser4Type* Nry__rc_t3420 = ((NrM2x4Nira6Parser4Type*)NrxRetain(NrAM2x4Nira6Parser4Type_get(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_exp)))->Nr_args, (NrAM2x4Nira6Parser4Type_count(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_exp)))->Nr_args) - 1LL))));
                         NrxRelease(Nr_expRet);
-                        Nr_expRet = Nry__rc_t3416;
+                        Nr_expRet = Nry__rc_t3420;
                     }
                     NrxRelease(Nr_mt);
                 }
@@ -50569,26 +50000,26 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkClosureLiteral(
         NrM2x4Nira6Parser4Type* Nr_pt = {0};
         if ((((NrM2x4Nira6Parser12ClosureParam*)Nr_p)->Nr_typeLiteral != NULL)) {
             NrM2x4Nira6Parser4Type* Nr_cp = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser12ClosureParam*)Nr_p)->Nr_typeLiteral)->Nr_type, Nr_clScope);
-            NrM2x4Nira6Parser4Type* Nry__rc_t3417 = ((Nr_cp != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_cp)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown)))));
+            NrM2x4Nira6Parser4Type* Nry__rc_t3421 = ((Nr_cp != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_cp)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown)))));
             NrxRelease(Nr_pt);
-            Nr_pt = Nry__rc_t3417;
+            Nr_pt = Nry__rc_t3421;
             NrxRelease(Nr_cp);
         } else {
             if ((Nr_i < NrAM2x4Nira6Parser4Type_count(Nr_expParams))) {
-                NrM2x4Nira6Parser4Type* Nry__rc_t3418 = ((NrM2x4Nira6Parser4Type*)NrxRetain(NrAM2x4Nira6Parser4Type_get(Nr_expParams, Nr_i)));
+                NrM2x4Nira6Parser4Type* Nry__rc_t3422 = ((NrM2x4Nira6Parser4Type*)NrxRetain(NrAM2x4Nira6Parser4Type_get(Nr_expParams, Nr_i)));
                 NrxRelease(Nr_pt);
-                Nr_pt = Nry__rc_t3418;
+                Nr_pt = Nry__rc_t3422;
             } else {
-                NrM2x4Nira6Parser4Type* Nry__rc_t3419 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
+                NrM2x4Nira6Parser4Type* Nry__rc_t3423 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
                 NrxRelease(Nr_pt);
-                Nr_pt = Nry__rc_t3419;
+                Nr_pt = Nry__rc_t3423;
             }
         }
         NrAM2x4Nira6Parser4Type_append(NrAM2x4Nira6Parser4Type_uniq(&(Nr_paramTypes)), Nr_pt);
         NrM2x4Nira8Analyzer10SymbolInfo* Nr_ps = NrnM2x4Nira8Analyzer10SymbolInfo(((NrM2x4Nira6Parser12ClosureParam*)Nr_p)->Nr_name, NrM2x4Nira8Analyzer10SymbolKind_param, ((NrM2x4Nira6Parser12ClosureParam*)Nr_p)->Nr_range);
-        NrM2x4Nira6Parser4Type* Nry__rc_t3420 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_pt));
+        NrM2x4Nira6Parser4Type* Nry__rc_t3424 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_pt));
         NrxRelease(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ps)->Nr_type);
-        ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ps)->Nr_type = Nry__rc_t3420;
+        ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ps)->Nr_type = Nry__rc_t3424;
         NrmM2x4Nira8Analyzer5Scope_define((NrM2x4Nira8Analyzer5Scope*)Nr_clScope, Nr_ps);
         Nr_i = (Nr_i + 1LL);
         NrxRelease(Nr_ps);
@@ -50602,75 +50033,75 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkClosureLiteral(
         Nr_Bool Nr_savedThrow = ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentCanThrow;
         Nr_Bool Nr_savedInFn = ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_inFunction;
         NrAM2x4Nira6Parser4Type Nr_savedCollected = NrraAM2x4Nira6Parser4Type(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_collectedReturnTypes);
-        NrM2x4Nira6Parser4Type* Nry__rc_t3421 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_retType));
+        NrM2x4Nira6Parser4Type* Nry__rc_t3425 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_retType));
         NrxRelease(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType);
-        ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType = Nry__rc_t3421;
+        ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType = Nry__rc_t3425;
         ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentCanThrow = ((Nr_retType != NULL) ? (NrmM2x4Nira8Analyzer15AnalyzerContext_isErrorType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_retType)) : (0));
         if (((Nr_retType != NULL) && (Nr_retType != NULL && NrxIsSubclass(((NrxObject*)Nr_retType)->type_info, &Nrti_NrM2x4Nira6Parser11GenericType)))) {
             NrM2x4Nira6Parser11GenericType* Nr_gt = ((NrM2x4Nira6Parser11GenericType*)NrxRetain(((NrM2x4Nira6Parser11GenericType*)(Nr_retType))));
             if ((((((NrM2x4Nira6Parser11GenericType*)Nr_gt)->Nr_baseType != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira6Parser11GenericType*)Nr_gt)->Nr_baseType)->type_info, &Nrti_NrM2x4Nira6Parser8UnitType)) && NrxStringEq(((NrM2x4Nira6Parser8UnitType*)(((NrM2x4Nira6Parser8UnitType*)(((NrM2x4Nira6Parser11GenericType*)Nr_gt)->Nr_baseType))))->Nr_symbol, NrxConstString("Task", 4ULL))) && (NrAM2x4Nira6Parser4Type_count(((NrM2x4Nira6Parser11GenericType*)Nr_gt)->Nr_args) == 1LL))) {
                 NrM2x4Nira6Parser4Type* Nr_inner = ((NrM2x4Nira6Parser4Type*)NrxRetain(NrAM2x4Nira6Parser4Type_get(((NrM2x4Nira6Parser11GenericType*)Nr_gt)->Nr_args, 0LL)));
                 Nr_Bool Nr_isVoidTask = ((Nr_inner != NULL && NrxIsSubclass(((NrxObject*)Nr_inner)->type_info, &Nrti_NrM2x4Nira6Parser8UnitType)) && NrxStringEq(((NrM2x4Nira6Parser8UnitType*)(((NrM2x4Nira6Parser8UnitType*)(Nr_inner))))->Nr_symbol, NrxConstString("Void", 4ULL)));
-                NrM2x4Nira6Parser4Type* Nry__rc_t3422 = (Nr_isVoidTask ? ((NrM2x4Nira6Parser4Type*)(NULL)) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_inner)))));
-                NrM2x4Nira6Parser4Type* Nry__rc_t3423 = ((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser9ErrorType(Nry__rc_t3422));
+                NrM2x4Nira6Parser4Type* Nry__rc_t3426 = (Nr_isVoidTask ? ((NrM2x4Nira6Parser4Type*)(NULL)) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_inner)))));
+                NrM2x4Nira6Parser4Type* Nry__rc_t3427 = ((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser9ErrorType(Nry__rc_t3426));
                 NrxRelease(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType);
-                ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType = Nry__rc_t3423;
-                NrxRelease(Nry__rc_t3422);
+                ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType = Nry__rc_t3427;
+                NrxRelease(Nry__rc_t3426);
                 ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentCanThrow = 1;
                 NrxRelease(Nr_inner);
             }
             NrxRelease(Nr_gt);
         }
         ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_inFunction = 1;
-        NrAM2x4Nira6Parser4Type Nry__rc_t3424 = ((NrAM2x4Nira6Parser4Type){ .heap = NULL });
+        NrAM2x4Nira6Parser4Type Nry__rc_t3428 = ((NrAM2x4Nira6Parser4Type){ .heap = NULL });
         NrrrAM2x4Nira6Parser4Type(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_collectedReturnTypes);
-        ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_collectedReturnTypes = Nry__rc_t3424;
+        ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_collectedReturnTypes = Nry__rc_t3428;
         NrM2x4Nira6Parser4Node* Nr_checkedBody = NrmM2x4Nira8Analyzer13PassTypeCheck_checkBlockWithScope((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_clScope, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser5Block*)(Nr_clBody))));
         if ((Nr_checkedBody != NULL)) {
-            NrM2x4Nira6Parser4Node* Nry__rc_t3425 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_checkedBody));
+            NrM2x4Nira6Parser4Node* Nry__rc_t3429 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_checkedBody));
             NrxRelease(((NrM2x4Nira6Parser14ClosureLiteral*)Nr_cl)->Nr_body);
-            ((NrM2x4Nira6Parser14ClosureLiteral*)Nr_cl)->Nr_body = Nry__rc_t3425;
+            ((NrM2x4Nira6Parser14ClosureLiteral*)Nr_cl)->Nr_body = Nry__rc_t3429;
         }
         if ((Nr_retType == NULL)) {
             if ((NrAM2x4Nira6Parser4Type_count(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_collectedReturnTypes) == 0LL)) {
-                NrM2x4Nira6Parser4Type* Nry__rc_t3426 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeVoid));
+                NrM2x4Nira6Parser4Type* Nry__rc_t3430 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeVoid));
                 NrxRelease(Nr_retType);
-                Nr_retType = Nry__rc_t3426;
+                Nr_retType = Nry__rc_t3430;
             } else {
-                NrM2x4Nira6Parser4Type* Nry__rc_t3427 = ((NrM2x4Nira6Parser4Type*)NrxRetain(NrAM2x4Nira6Parser4Type_get(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_collectedReturnTypes, 0LL)));
+                NrM2x4Nira6Parser4Type* Nry__rc_t3431 = ((NrM2x4Nira6Parser4Type*)NrxRetain(NrAM2x4Nira6Parser4Type_get(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_collectedReturnTypes, 0LL)));
                 NrxRelease(Nr_retType);
-                Nr_retType = Nry__rc_t3427;
+                Nr_retType = Nry__rc_t3431;
             }
         }
-        NrM2x4Nira6Parser4Type* Nry__rc_t3428 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_savedRet));
+        NrM2x4Nira6Parser4Type* Nry__rc_t3432 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_savedRet));
         NrxRelease(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType);
-        ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType = Nry__rc_t3428;
+        ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType = Nry__rc_t3432;
         ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentCanThrow = Nr_savedThrow;
         ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_inFunction = Nr_savedInFn;
-        NrAM2x4Nira6Parser4Type Nry__rc_t3429 = NrraAM2x4Nira6Parser4Type(Nr_savedCollected);
+        NrAM2x4Nira6Parser4Type Nry__rc_t3433 = NrraAM2x4Nira6Parser4Type(Nr_savedCollected);
         NrrrAM2x4Nira6Parser4Type(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_collectedReturnTypes);
-        ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_collectedReturnTypes = Nry__rc_t3429;
+        ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_collectedReturnTypes = Nry__rc_t3433;
         NrxRelease(Nr_checkedBody);
         NrrrAM2x4Nira6Parser4Type(Nr_savedCollected);
         NrxRelease(Nr_savedRet);
     } else {
         NrM2x4Nira6Parser4Node* Nr_checkedBody = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_clScope, Nr_clBody, Nr_retType);
-        NrM2x4Nira6Parser4Node* Nry__rc_t3430 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_checkedBody));
+        NrM2x4Nira6Parser4Node* Nry__rc_t3434 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_checkedBody));
         NrxRelease(((NrM2x4Nira6Parser14ClosureLiteral*)Nr_cl)->Nr_body);
-        ((NrM2x4Nira6Parser14ClosureLiteral*)Nr_cl)->Nr_body = Nry__rc_t3430;
+        ((NrM2x4Nira6Parser14ClosureLiteral*)Nr_cl)->Nr_body = Nry__rc_t3434;
         if ((Nr_retType == NULL)) {
-            NrM2x4Nira6Parser4Type* Nry__rc_t3431 = ((((NrM2x4Nira6Parser4Node*)Nr_checkedBody)->Nr_type != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser4Node*)Nr_checkedBody)->Nr_type)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeVoid)))));
+            NrM2x4Nira6Parser4Type* Nry__rc_t3435 = ((((NrM2x4Nira6Parser4Node*)Nr_checkedBody)->Nr_type != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser4Node*)Nr_checkedBody)->Nr_type)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeVoid)))));
             NrxRelease(Nr_retType);
-            Nr_retType = Nry__rc_t3431;
+            Nr_retType = Nry__rc_t3435;
         }
         NrxRelease(Nr_checkedBody);
     }
-    NrM2x4Nira6Parser4Type* Nry__rc_t3432 = ((Nr_retType != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_retType)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeVoid)))));
-    NrM2x4Nira6Parser4Type* Nry__rc_t3433 = ((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser11ClosureType(Nr_paramTypes, Nry__rc_t3432));
+    NrM2x4Nira6Parser4Type* Nry__rc_t3436 = ((Nr_retType != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_retType)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeVoid)))));
+    NrM2x4Nira6Parser4Type* Nry__rc_t3437 = ((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser11ClosureType(Nr_paramTypes, Nry__rc_t3436));
     NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-    ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3433;
-    NrxRelease(Nry__rc_t3432);
-    NrM2x4Nira6Parser4Node* Nry__rc_t3434 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+    ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3437;
+    NrxRelease(Nry__rc_t3436);
+    NrM2x4Nira6Parser4Node* Nry__rc_t3438 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
     NrxRelease(Nr_clBody);
     NrxRelease(Nr_retType);
     NrrrAM2x4Nira6Parser4Type(Nr_paramTypes);
@@ -50681,7 +50112,7 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkClosureLiteral(
     NrxRelease(Nr_orig);
     NrxRelease(Nr_cl);
     NrxRelease(Nr_scope);
-    return Nry__rc_t3434;
+    return Nry__rc_t3438;
 }
 
 NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkBinOp(NrM2x4Nira8Analyzer13PassTypeCheck* Nr_self, NrM2x4Nira8Analyzer5Scope* Nr_scope, NrM2x4Nira6Parser5BinOp* Nr_bo, NrM2x4Nira6Parser4Node* Nr_orig) {
@@ -50689,30 +50120,30 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkBinOp(NrM2x4Nir
     Nr_bo = ((NrM2x4Nira6Parser5BinOp*)NrxRetain(Nr_bo));
     Nr_orig = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
     NrM2x4Nira6Parser4Node* Nr_leftNode = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser5BinOp*)Nr_bo)->Nr_left, NULL);
-    NrM2x4Nira6Parser4Node* Nry__rc_t3435 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_leftNode));
+    NrM2x4Nira6Parser4Node* Nry__rc_t3439 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_leftNode));
     NrxRelease(((NrM2x4Nira6Parser5BinOp*)Nr_bo)->Nr_left);
-    ((NrM2x4Nira6Parser5BinOp*)Nr_bo)->Nr_left = Nry__rc_t3435;
+    ((NrM2x4Nira6Parser5BinOp*)Nr_bo)->Nr_left = Nry__rc_t3439;
     Nr_Int Nr_savedNarrow = NrAM2x4Nira8Analyzer10NarrowFact_count(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_narrowStack);
     if (((((NrM2x4Nira6Parser5BinOp*)Nr_bo)->Nr_op == NrM2x4Nira6Parser2Op_logicAnd) || (((NrM2x4Nira6Parser5BinOp*)Nr_bo)->Nr_op == NrM2x4Nira6Parser2Op_logicOr))) {
         NrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10NarrowFact Nr_lrFacts = NrmM2x4Nira8Analyzer13PassTypeCheck_extractNarrowFacts((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_leftNode);
         NrAM2x4Nira8Analyzer10NarrowFact Nr_facts = ((((NrM2x4Nira6Parser5BinOp*)Nr_bo)->Nr_op == NrM2x4Nira6Parser2Op_logicAnd) ? (NrraAM2x4Nira8Analyzer10NarrowFact((Nr_lrFacts.Nr_thenFacts))) : (NrraAM2x4Nira8Analyzer10NarrowFact((Nr_lrFacts.Nr_elseFacts))));
         NrmM2x4Nira8Analyzer13PassTypeCheck_prepareWeakFacts((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_facts);
-        NrAM2x4Nira8Analyzer10NarrowFact Nry__rc_t3436 = NrraAM2x4Nira8Analyzer10NarrowFact(Nr_facts);
-        NrAM2x4Nira8Analyzer10NarrowFact NryTmp819 = Nry__rc_t3436;
+        NrAM2x4Nira8Analyzer10NarrowFact Nry__rc_t3440 = NrraAM2x4Nira8Analyzer10NarrowFact(Nr_facts);
+        NrAM2x4Nira8Analyzer10NarrowFact NryTmp819 = Nry__rc_t3440;
         Nr_Int NryTmp820 = NrAM2x4Nira8Analyzer10NarrowFact_count(NryTmp819);
         for (Nr_Int NryTmp821 = 0; NryTmp821 < NryTmp820; NryTmp821++) {
             NrM2x4Nira8Analyzer10NarrowFact* Nr_fact = ((NrM2x4Nira8Analyzer10NarrowFact*)NrxRetain(NryTmp819.heap->items[NryTmp821]));
             NrAM2x4Nira8Analyzer10NarrowFact_append(NrAM2x4Nira8Analyzer10NarrowFact_uniq(&(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_narrowStack)), Nr_fact);
             NrxRelease(Nr_fact);
         }
-        NrrrAM2x4Nira8Analyzer10NarrowFact(Nry__rc_t3436);
+        NrrrAM2x4Nira8Analyzer10NarrowFact(Nry__rc_t3440);
         NrrrAM2x4Nira8Analyzer10NarrowFact(Nr_facts);
         NrrrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10NarrowFact(Nr_lrFacts);
     }
     NrM2x4Nira6Parser4Node* Nr_rightNode = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser5BinOp*)Nr_bo)->Nr_right, ((NrM2x4Nira6Parser4Node*)Nr_leftNode)->Nr_type);
-    NrM2x4Nira6Parser4Node* Nry__rc_t3437 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_rightNode));
+    NrM2x4Nira6Parser4Node* Nry__rc_t3441 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_rightNode));
     NrxRelease(((NrM2x4Nira6Parser5BinOp*)Nr_bo)->Nr_right);
-    ((NrM2x4Nira6Parser5BinOp*)Nr_bo)->Nr_right = Nry__rc_t3437;
+    ((NrM2x4Nira6Parser5BinOp*)Nr_bo)->Nr_right = Nry__rc_t3441;
     while ((NrAM2x4Nira8Analyzer10NarrowFact_count(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_narrowStack) > Nr_savedNarrow)) {
         NrAM2x4Nira8Analyzer10NarrowFact_remove(NrAM2x4Nira8Analyzer10NarrowFact_uniq(&(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_narrowStack)), (NrAM2x4Nira8Analyzer10NarrowFact_count(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_narrowStack) - 1LL));
     }
@@ -50729,10 +50160,10 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkBinOp(NrM2x4Nir
                 }
             }
         }
-        NrM2x4Nira6Parser4Type* Nry__rc_t3438 = ((!((Nr_lt != NULL && NrxIsSubclass(((NrxObject*)Nr_lt)->type_info, &Nrti_NrM2x4Nira6Parser11UnknownType)))) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_lt)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_rt)))));
+        NrM2x4Nira6Parser4Type* Nry__rc_t3442 = ((!((Nr_lt != NULL && NrxIsSubclass(((NrxObject*)Nr_lt)->type_info, &Nrti_NrM2x4Nira6Parser11UnknownType)))) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_lt)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_rt)))));
         NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3438;
-        NrM2x4Nira6Parser4Node* Nry__rc_t3439 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3442;
+        NrM2x4Nira6Parser4Node* Nry__rc_t3443 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
         NrxRelease(Nr_rt);
         NrxRelease(Nr_lt);
         NrxRelease(Nr_rightNode);
@@ -50740,7 +50171,7 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkBinOp(NrM2x4Nir
         NrxRelease(Nr_orig);
         NrxRelease(Nr_bo);
         NrxRelease(Nr_scope);
-        return Nry__rc_t3439;
+        return Nry__rc_t3443;
     }
     else if ((NryTmp822 == NrM2x4Nira6Parser2Op_modulo) || (NryTmp822 == NrM2x4Nira6Parser2Op_shiftLeft) || (NryTmp822 == NrM2x4Nira6Parser2Op_shiftRight) || (NryTmp822 == NrM2x4Nira6Parser2Op_and) || (NryTmp822 == NrM2x4Nira6Parser2Op_xor) || (NryTmp822 == NrM2x4Nira6Parser2Op_or)) {
         if (((!((Nr_lt != NULL && NrxIsSubclass(((NrxObject*)Nr_lt)->type_info, &Nrti_NrM2x4Nira6Parser11UnknownType)))) && (!((Nr_rt != NULL && NrxIsSubclass(((NrxObject*)Nr_rt)->type_info, &Nrti_NrM2x4Nira6Parser11UnknownType)))))) {
@@ -50748,32 +50179,9 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkBinOp(NrM2x4Nir
                 NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_bo)->Nr_range, NrxConstString("bitwise/modulo operator requires integer operands", 49ULL));
             }
         }
-        NrM2x4Nira6Parser4Type* Nry__rc_t3440 = ((!((Nr_lt != NULL && NrxIsSubclass(((NrxObject*)Nr_lt)->type_info, &Nrti_NrM2x4Nira6Parser11UnknownType)))) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_lt)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_rt)))));
-        NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3440;
-        NrM2x4Nira6Parser4Node* Nry__rc_t3441 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
-        NrxRelease(Nr_rt);
-        NrxRelease(Nr_lt);
-        NrxRelease(Nr_rightNode);
-        NrxRelease(Nr_leftNode);
-        NrxRelease(Nr_orig);
-        NrxRelease(Nr_bo);
-        NrxRelease(Nr_scope);
-        return Nry__rc_t3441;
-    }
-    else if ((NryTmp822 == NrM2x4Nira6Parser2Op_rangeExclusive) || (NryTmp822 == NrM2x4Nira6Parser2Op_rangeInclusive)) {
-        if (((!((Nr_lt != NULL && NrxIsSubclass(((NrxObject*)Nr_lt)->type_info, &Nrti_NrM2x4Nira6Parser11UnknownType)))) && (!((Nr_rt != NULL && NrxIsSubclass(((NrxObject*)Nr_rt)->type_info, &Nrti_NrM2x4Nira6Parser11UnknownType)))))) {
-            if (((!NrmM2x4Nira8Analyzer15AnalyzerContext_isIntegerType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_lt)) || (!NrmM2x4Nira8Analyzer15AnalyzerContext_isIntegerType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_rt)))) {
-                NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_bo)->Nr_range, NrxConstString("range operator requires integer operands", 40ULL));
-            }
-        }
-        NrM2x4Nira6Parser8UnitType* Nry__rc_t3442 = NrnM2x4Nira6Parser8UnitType(NrxConstString("Range", 5ULL));
-        NrAM2x4Nira6Parser4Type Nry__rc_t3443 = NryMkarr_NryTmp823(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeInt)));
-        NrM2x4Nira6Parser4Type* Nry__rc_t3444 = ((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser11GenericType(((NrM2x4Nira6Parser4Type*)Nry__rc_t3442), Nry__rc_t3443));
+        NrM2x4Nira6Parser4Type* Nry__rc_t3444 = ((!((Nr_lt != NULL && NrxIsSubclass(((NrxObject*)Nr_lt)->type_info, &Nrti_NrM2x4Nira6Parser11UnknownType)))) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_lt)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_rt)))));
         NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
         ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3444;
-        NrrrAM2x4Nira6Parser4Type(Nry__rc_t3443);
-        NrxRelease(Nry__rc_t3442);
         NrM2x4Nira6Parser4Node* Nry__rc_t3445 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
         NrxRelease(Nr_rt);
         NrxRelease(Nr_lt);
@@ -50784,16 +50192,20 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkBinOp(NrM2x4Nir
         NrxRelease(Nr_scope);
         return Nry__rc_t3445;
     }
-    else if ((NryTmp822 == NrM2x4Nira6Parser2Op_less) || (NryTmp822 == NrM2x4Nira6Parser2Op_lessEqual) || (NryTmp822 == NrM2x4Nira6Parser2Op_greater) || (NryTmp822 == NrM2x4Nira6Parser2Op_greaterEqual)) {
+    else if ((NryTmp822 == NrM2x4Nira6Parser2Op_rangeExclusive) || (NryTmp822 == NrM2x4Nira6Parser2Op_rangeInclusive)) {
         if (((!((Nr_lt != NULL && NrxIsSubclass(((NrxObject*)Nr_lt)->type_info, &Nrti_NrM2x4Nira6Parser11UnknownType)))) && (!((Nr_rt != NULL && NrxIsSubclass(((NrxObject*)Nr_rt)->type_info, &Nrti_NrM2x4Nira6Parser11UnknownType)))))) {
-            if (((!NrmM2x4Nira8Analyzer15AnalyzerContext_isNumericType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_lt)) || (!NrmM2x4Nira8Analyzer15AnalyzerContext_isNumericType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_rt)))) {
-                NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_bo)->Nr_range, NrxConstString("comparison operator requires numeric operands", 45ULL));
+            if (((!NrmM2x4Nira8Analyzer15AnalyzerContext_isIntegerType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_lt)) || (!NrmM2x4Nira8Analyzer15AnalyzerContext_isIntegerType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_rt)))) {
+                NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_bo)->Nr_range, NrxConstString("range operator requires integer operands", 40ULL));
             }
         }
-        NrM2x4Nira6Parser4Type* Nry__rc_t3446 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeBool));
+        NrM2x4Nira6Parser8UnitType* Nry__rc_t3446 = NrnM2x4Nira6Parser8UnitType(NrxConstString("Range", 5ULL));
+        NrAM2x4Nira6Parser4Type Nry__rc_t3447 = NryMkarr_NryTmp823(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeInt)));
+        NrM2x4Nira6Parser4Type* Nry__rc_t3448 = ((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser11GenericType(((NrM2x4Nira6Parser4Type*)Nry__rc_t3446), Nry__rc_t3447));
         NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3446;
-        NrM2x4Nira6Parser4Node* Nry__rc_t3447 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3448;
+        NrrrAM2x4Nira6Parser4Type(Nry__rc_t3447);
+        NrxRelease(Nry__rc_t3446);
+        NrM2x4Nira6Parser4Node* Nry__rc_t3449 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
         NrxRelease(Nr_rt);
         NrxRelease(Nr_lt);
         NrxRelease(Nr_rightNode);
@@ -50801,7 +50213,26 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkBinOp(NrM2x4Nir
         NrxRelease(Nr_orig);
         NrxRelease(Nr_bo);
         NrxRelease(Nr_scope);
-        return Nry__rc_t3447;
+        return Nry__rc_t3449;
+    }
+    else if ((NryTmp822 == NrM2x4Nira6Parser2Op_less) || (NryTmp822 == NrM2x4Nira6Parser2Op_lessEqual) || (NryTmp822 == NrM2x4Nira6Parser2Op_greater) || (NryTmp822 == NrM2x4Nira6Parser2Op_greaterEqual)) {
+        if (((!((Nr_lt != NULL && NrxIsSubclass(((NrxObject*)Nr_lt)->type_info, &Nrti_NrM2x4Nira6Parser11UnknownType)))) && (!((Nr_rt != NULL && NrxIsSubclass(((NrxObject*)Nr_rt)->type_info, &Nrti_NrM2x4Nira6Parser11UnknownType)))))) {
+            if (((!NrmM2x4Nira8Analyzer15AnalyzerContext_isNumericType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_lt)) || (!NrmM2x4Nira8Analyzer15AnalyzerContext_isNumericType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_rt)))) {
+                NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_bo)->Nr_range, NrxConstString("comparison operator requires numeric operands", 45ULL));
+            }
+        }
+        NrM2x4Nira6Parser4Type* Nry__rc_t3450 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeBool));
+        NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
+        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3450;
+        NrM2x4Nira6Parser4Node* Nry__rc_t3451 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+        NrxRelease(Nr_rt);
+        NrxRelease(Nr_lt);
+        NrxRelease(Nr_rightNode);
+        NrxRelease(Nr_leftNode);
+        NrxRelease(Nr_orig);
+        NrxRelease(Nr_bo);
+        NrxRelease(Nr_scope);
+        return Nry__rc_t3451;
     }
     else if ((NryTmp822 == NrM2x4Nira6Parser2Op_equal) || (NryTmp822 == NrM2x4Nira6Parser2Op_notEqual)) {
         if (((!((Nr_lt != NULL && NrxIsSubclass(((NrxObject*)Nr_lt)->type_info, &Nrti_NrM2x4Nira6Parser11UnknownType)))) && (!((Nr_rt != NULL && NrxIsSubclass(((NrxObject*)Nr_rt)->type_info, &Nrti_NrM2x4Nira6Parser11UnknownType)))))) {
@@ -50818,41 +50249,7 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkBinOp(NrM2x4Nir
                 }
             }
         }
-        NrM2x4Nira6Parser4Type* Nry__rc_t3448 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeBool));
-        NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3448;
-        NrM2x4Nira6Parser4Node* Nry__rc_t3449 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
-        NrxRelease(Nr_rt);
-        NrxRelease(Nr_lt);
-        NrxRelease(Nr_rightNode);
-        NrxRelease(Nr_leftNode);
-        NrxRelease(Nr_orig);
-        NrxRelease(Nr_bo);
-        NrxRelease(Nr_scope);
-        return Nry__rc_t3449;
-    }
-    else if ((NryTmp822 == NrM2x4Nira6Parser2Op_logicAnd) || (NryTmp822 == NrM2x4Nira6Parser2Op_logicOr)) {
-        if ((!NrmM2x4Nira8Analyzer15AnalyzerContext_isAssignable((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeBool, Nr_lt, ((NrM2x4Nira6Parser5BinOp*)Nr_bo)->Nr_left))) {
-            NrmM2x4Nira8Analyzer13PassTypeCheck_reportTypeMismatch((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser5BinOp*)Nr_bo)->Nr_left)->Nr_range, ((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeBool, Nr_lt);
-        }
-        if ((!NrmM2x4Nira8Analyzer15AnalyzerContext_isAssignable((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeBool, Nr_rt, ((NrM2x4Nira6Parser5BinOp*)Nr_bo)->Nr_right))) {
-            NrmM2x4Nira8Analyzer13PassTypeCheck_reportTypeMismatch((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser5BinOp*)Nr_bo)->Nr_right)->Nr_range, ((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeBool, Nr_rt);
-        }
-        NrM2x4Nira6Parser4Type* Nry__rc_t3450 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeBool));
-        NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3450;
-        NrM2x4Nira6Parser4Node* Nry__rc_t3451 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
-        NrxRelease(Nr_rt);
-        NrxRelease(Nr_lt);
-        NrxRelease(Nr_rightNode);
-        NrxRelease(Nr_leftNode);
-        NrxRelease(Nr_orig);
-        NrxRelease(Nr_bo);
-        NrxRelease(Nr_scope);
-        return Nry__rc_t3451;
-    }
-    else {
-        NrM2x4Nira6Parser4Type* Nry__rc_t3452 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
+        NrM2x4Nira6Parser4Type* Nry__rc_t3452 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeBool));
         NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
         ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3452;
         NrM2x4Nira6Parser4Node* Nry__rc_t3453 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
@@ -50864,6 +50261,40 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkBinOp(NrM2x4Nir
         NrxRelease(Nr_bo);
         NrxRelease(Nr_scope);
         return Nry__rc_t3453;
+    }
+    else if ((NryTmp822 == NrM2x4Nira6Parser2Op_logicAnd) || (NryTmp822 == NrM2x4Nira6Parser2Op_logicOr)) {
+        if ((!NrmM2x4Nira8Analyzer15AnalyzerContext_isAssignable((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeBool, Nr_lt, ((NrM2x4Nira6Parser5BinOp*)Nr_bo)->Nr_left))) {
+            NrmM2x4Nira8Analyzer13PassTypeCheck_reportTypeMismatch((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser5BinOp*)Nr_bo)->Nr_left)->Nr_range, ((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeBool, Nr_lt);
+        }
+        if ((!NrmM2x4Nira8Analyzer15AnalyzerContext_isAssignable((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeBool, Nr_rt, ((NrM2x4Nira6Parser5BinOp*)Nr_bo)->Nr_right))) {
+            NrmM2x4Nira8Analyzer13PassTypeCheck_reportTypeMismatch((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser5BinOp*)Nr_bo)->Nr_right)->Nr_range, ((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeBool, Nr_rt);
+        }
+        NrM2x4Nira6Parser4Type* Nry__rc_t3454 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeBool));
+        NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
+        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3454;
+        NrM2x4Nira6Parser4Node* Nry__rc_t3455 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+        NrxRelease(Nr_rt);
+        NrxRelease(Nr_lt);
+        NrxRelease(Nr_rightNode);
+        NrxRelease(Nr_leftNode);
+        NrxRelease(Nr_orig);
+        NrxRelease(Nr_bo);
+        NrxRelease(Nr_scope);
+        return Nry__rc_t3455;
+    }
+    else {
+        NrM2x4Nira6Parser4Type* Nry__rc_t3456 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
+        NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
+        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3456;
+        NrM2x4Nira6Parser4Node* Nry__rc_t3457 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+        NrxRelease(Nr_rt);
+        NrxRelease(Nr_lt);
+        NrxRelease(Nr_rightNode);
+        NrxRelease(Nr_leftNode);
+        NrxRelease(Nr_orig);
+        NrxRelease(Nr_bo);
+        NrxRelease(Nr_scope);
+        return Nry__rc_t3457;
     }
     NrxRelease(Nr_rt);
     NrxRelease(Nr_lt);
@@ -50879,46 +50310,16 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkUnOp(NrM2x4Nira
     Nr_uo = ((NrM2x4Nira6Parser4UnOp*)NrxRetain(Nr_uo));
     Nr_orig = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
     NrM2x4Nira6Parser4Node* Nr_inner = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser4UnOp*)Nr_uo)->Nr_expr, NULL);
-    NrM2x4Nira6Parser4Node* Nry__rc_t3454 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_inner));
+    NrM2x4Nira6Parser4Node* Nry__rc_t3458 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_inner));
     NrxRelease(((NrM2x4Nira6Parser4UnOp*)Nr_uo)->Nr_expr);
-    ((NrM2x4Nira6Parser4UnOp*)Nr_uo)->Nr_expr = Nry__rc_t3454;
+    ((NrM2x4Nira6Parser4UnOp*)Nr_uo)->Nr_expr = Nry__rc_t3458;
     NrM2x4Nira6Parser4Type* Nr_t = ((((NrM2x4Nira6Parser4Node*)Nr_inner)->Nr_type != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser4Node*)Nr_inner)->Nr_type)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown)))));
     NrM2x4Nira6Parser2Op NryTmp824 = ((NrM2x4Nira6Parser4UnOp*)Nr_uo)->Nr_op;
     if ((NryTmp824 == NrM2x4Nira6Parser2Op_negate)) {
         if (((!((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser11UnknownType)))) && (!NrmM2x4Nira8Analyzer15AnalyzerContext_isNumericType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_t)))) {
             NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_uo)->Nr_range, NrxConstString("unary '-' requires numeric operand", 34ULL));
         }
-        NrM2x4Nira6Parser4Type* Nry__rc_t3455 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_t));
-        NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3455;
-        NrM2x4Nira6Parser4Node* Nry__rc_t3456 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
-        NrxRelease(Nr_t);
-        NrxRelease(Nr_inner);
-        NrxRelease(Nr_orig);
-        NrxRelease(Nr_uo);
-        NrxRelease(Nr_scope);
-        return Nry__rc_t3456;
-    }
-    else if ((NryTmp824 == NrM2x4Nira6Parser2Op_not)) {
-        if (((!((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser11UnknownType)))) && (!NrmM2x4Nira8Analyzer15AnalyzerContext_isIntegerType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_t)))) {
-            NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_uo)->Nr_range, NrxConstString("bitwise '~' requires integer operand", 36ULL));
-        }
-        NrM2x4Nira6Parser4Type* Nry__rc_t3457 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_t));
-        NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3457;
-        NrM2x4Nira6Parser4Node* Nry__rc_t3458 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
-        NrxRelease(Nr_t);
-        NrxRelease(Nr_inner);
-        NrxRelease(Nr_orig);
-        NrxRelease(Nr_uo);
-        NrxRelease(Nr_scope);
-        return Nry__rc_t3458;
-    }
-    else if ((NryTmp824 == NrM2x4Nira6Parser2Op_logicNot)) {
-        if ((!NrmM2x4Nira8Analyzer15AnalyzerContext_isAssignable((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeBool, Nr_t, ((NrM2x4Nira6Parser4UnOp*)Nr_uo)->Nr_expr))) {
-            NrmM2x4Nira8Analyzer13PassTypeCheck_reportTypeMismatch((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser4UnOp*)Nr_uo)->Nr_expr)->Nr_range, ((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeBool, Nr_t);
-        }
-        NrM2x4Nira6Parser4Type* Nry__rc_t3459 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeBool));
+        NrM2x4Nira6Parser4Type* Nry__rc_t3459 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_t));
         NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
         ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3459;
         NrM2x4Nira6Parser4Node* Nry__rc_t3460 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
@@ -50929,8 +50330,11 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkUnOp(NrM2x4Nira
         NrxRelease(Nr_scope);
         return Nry__rc_t3460;
     }
-    else {
-        NrM2x4Nira6Parser4Type* Nry__rc_t3461 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
+    else if ((NryTmp824 == NrM2x4Nira6Parser2Op_not)) {
+        if (((!((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser11UnknownType)))) && (!NrmM2x4Nira8Analyzer15AnalyzerContext_isIntegerType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_t)))) {
+            NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_uo)->Nr_range, NrxConstString("bitwise '~' requires integer operand", 36ULL));
+        }
+        NrM2x4Nira6Parser4Type* Nry__rc_t3461 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_t));
         NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
         ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3461;
         NrM2x4Nira6Parser4Node* Nry__rc_t3462 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
@@ -50940,6 +50344,33 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkUnOp(NrM2x4Nira
         NrxRelease(Nr_uo);
         NrxRelease(Nr_scope);
         return Nry__rc_t3462;
+    }
+    else if ((NryTmp824 == NrM2x4Nira6Parser2Op_logicNot)) {
+        if ((!NrmM2x4Nira8Analyzer15AnalyzerContext_isAssignable((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeBool, Nr_t, ((NrM2x4Nira6Parser4UnOp*)Nr_uo)->Nr_expr))) {
+            NrmM2x4Nira8Analyzer13PassTypeCheck_reportTypeMismatch((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser4UnOp*)Nr_uo)->Nr_expr)->Nr_range, ((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeBool, Nr_t);
+        }
+        NrM2x4Nira6Parser4Type* Nry__rc_t3463 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeBool));
+        NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
+        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3463;
+        NrM2x4Nira6Parser4Node* Nry__rc_t3464 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+        NrxRelease(Nr_t);
+        NrxRelease(Nr_inner);
+        NrxRelease(Nr_orig);
+        NrxRelease(Nr_uo);
+        NrxRelease(Nr_scope);
+        return Nry__rc_t3464;
+    }
+    else {
+        NrM2x4Nira6Parser4Type* Nry__rc_t3465 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
+        NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
+        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3465;
+        NrM2x4Nira6Parser4Node* Nry__rc_t3466 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+        NrxRelease(Nr_t);
+        NrxRelease(Nr_inner);
+        NrxRelease(Nr_orig);
+        NrxRelease(Nr_uo);
+        NrxRelease(Nr_scope);
+        return Nry__rc_t3466;
     }
     NrxRelease(Nr_t);
     NrxRelease(Nr_inner);
@@ -50954,73 +50385,73 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkMemberAccess(Nr
     Nr_orig = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
     NrM2x4Nira8Analyzer5Scope* Nr_modScope = NrmM2x4Nira8Analyzer13PassTypeCheck_tryResolveModuleScope((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_target);
     if ((Nr_modScope != NULL)) {
-        NrM2x4Nira6Parser4Node* Nry__rc_t3463 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_target, NULL);
+        NrM2x4Nira6Parser4Node* Nry__rc_t3467 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_target, NULL);
         NrxRelease(((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_target);
-        ((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_target = Nry__rc_t3463;
+        ((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_target = Nry__rc_t3467;
         NrM2x4Nira8Analyzer10SymbolInfo* Nr_mSym = NrmM2x4Nira8Analyzer5Scope_lookupLocal((NrM2x4Nira8Analyzer5Scope*)Nr_modScope, ((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member);
         if ((Nr_mSym == NULL)) {
-            Nr_String Nry__rc_t3464 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxConstString("module has no member '", 22ULL), NrxConstString("", 0ULL), false, false), ((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member, true, false), NrxConstString("'", 1ULL), true, false);
-            NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_ma)->Nr_range, Nry__rc_t3464);
-            Nrrr6String(Nry__rc_t3464);
-            NrM2x4Nira6Parser4Type* Nry__rc_t3465 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
+            Nr_String Nry__rc_t3468 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxConstString("module has no member '", 22ULL), NrxConstString("", 0ULL), false, false), ((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member, true, false), NrxConstString("'", 1ULL), true, false);
+            NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_ma)->Nr_range, Nry__rc_t3468);
+            Nrrr6String(Nry__rc_t3468);
+            NrM2x4Nira6Parser4Type* Nry__rc_t3469 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
             NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-            ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3465;
-            NrM2x4Nira6Parser4Node* Nry__rc_t3466 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+            ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3469;
+            NrM2x4Nira6Parser4Node* Nry__rc_t3470 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
             NrxRelease(Nr_mSym);
             NrxRelease(Nr_modScope);
             NrxRelease(Nr_orig);
             NrxRelease(Nr_ma);
             NrxRelease(Nr_scope);
-            return Nry__rc_t3466;
+            return Nry__rc_t3470;
         }
         NrmM2x4Nira8Analyzer15AnalyzerContext_checkSymbolVisibility((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_scope, Nr_mSym, ((NrM2x4Nira6Parser4Node*)Nr_ma)->Nr_range);
         if (((((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_mSym)->Nr_kind == NrM2x4Nira8Analyzer10SymbolKind_var) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_mSym)->Nr_type == NULL)) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_mSym)->Nr_declNode != NULL)) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_mSym)->Nr_declNode != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_mSym)->Nr_declNode)->type_info, &Nrti_NrM2x4Nira6Parser4Decl)))) {
             NrM2x4Nira8Analyzer5Scope* Nr_ds = NrmM2x4Nira8Analyzer10SymbolInfo_getDeclScope((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_mSym);
-            NrM2x4Nira8Analyzer5Scope* Nry__rc_t3467 = ((Nr_ds != NULL) ? ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_ds)))) : ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_modScope)))));
-            NrM2x4Nira6Parser4Node* Nry__rc_t3468 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkStmt((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nry__rc_t3467, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser4Decl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_mSym)->Nr_declNode))));
-            NrxRelease(Nry__rc_t3468);
-            NrxRelease(Nry__rc_t3467);
+            NrM2x4Nira8Analyzer5Scope* Nry__rc_t3471 = ((Nr_ds != NULL) ? ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_ds)))) : ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_modScope)))));
+            NrM2x4Nira6Parser4Node* Nry__rc_t3472 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkStmt((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nry__rc_t3471, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser4Decl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_mSym)->Nr_declNode))));
+            NrxRelease(Nry__rc_t3472);
+            NrxRelease(Nry__rc_t3471);
             NrxRelease(Nr_ds);
         }
-        NrM2x4Nira6Parser4Type* Nry__rc_t3469 = ((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_mSym)->Nr_type != NULL) ? ((NrM2x4Nira6Parser4Type*)(NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_mSym)->Nr_type, Nr_modScope))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown)))));
+        NrM2x4Nira6Parser4Type* Nry__rc_t3473 = ((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_mSym)->Nr_type != NULL) ? ((NrM2x4Nira6Parser4Type*)(NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_mSym)->Nr_type, Nr_modScope))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown)))));
         NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3469;
-        NrM2x4Nira6Parser4Node* Nry__rc_t3470 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3473;
+        NrM2x4Nira6Parser4Node* Nry__rc_t3474 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
         NrxRelease(Nr_mSym);
         NrxRelease(Nr_modScope);
         NrxRelease(Nr_orig);
         NrxRelease(Nr_ma);
         NrxRelease(Nr_scope);
-        return Nry__rc_t3470;
+        return Nry__rc_t3474;
     }
     if ((((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_target != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_target)->type_info, &Nrti_NrM2x4Nira6Parser2ID))) {
         Nr_String Nr_targetName = Nrra6String(((NrM2x4Nira6Parser2ID*)((NrM2x4Nira6Parser2ID*)(((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_target)))->Nr_symbol);
         NrM2x4Nira8Analyzer10SymbolInfo* Nr_typeSym = NrmM2x4Nira8Analyzer15AnalyzerContext_lookupTypeSymbol((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_scope, Nr_targetName);
         if ((((Nr_typeSym != NULL) && NrxStringEq(Nr_targetName, NrxConstString("Thread", 6ULL))) && NrxStringEq(((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member, NrxConstString("maxConcurrency", 14ULL)))) {
-            NrM2x4Nira6Parser4Type* Nry__rc_t3471 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_typeSym)->Nr_type));
+            NrM2x4Nira6Parser4Type* Nry__rc_t3475 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_typeSym)->Nr_type));
             NrxRelease(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser2ID*)(((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_target)))->Nr_type);
-            ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser2ID*)(((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_target)))->Nr_type = Nry__rc_t3471;
-            NrM2x4Nira6Parser4Type* Nry__rc_t3472 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeInt));
+            ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser2ID*)(((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_target)))->Nr_type = Nry__rc_t3475;
+            NrM2x4Nira6Parser4Type* Nry__rc_t3476 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeInt));
             NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-            ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3472;
-            NrM2x4Nira6Parser4Node* Nry__rc_t3473 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+            ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3476;
+            NrM2x4Nira6Parser4Node* Nry__rc_t3477 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
             NrxRelease(Nr_typeSym);
             Nrrr6String(Nr_targetName);
             NrxRelease(Nr_modScope);
             NrxRelease(Nr_orig);
             NrxRelease(Nr_ma);
             NrxRelease(Nr_scope);
-            return Nry__rc_t3473;
+            return Nry__rc_t3477;
         }
         if (((NrxStringEq(Nr_targetName, NrxConstString("BuildTarget", 11ULL)) || NrxStringEq(Nr_targetName, NrxConstString("BuildCompiler", 13ULL))) || NrxStringEq(Nr_targetName, NrxConstString("BuildConfig", 11ULL)))) {
             NrM2x4Nira8Analyzer14ConstEvaluator* Nr_ev = NrnM2x4Nira8Analyzer14ConstEvaluator(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrH6StringM2x4Nira8Analyzer8ConstVal){ .heap = NULL }));
             NrM2x4Nira8Analyzer8ConstVal* Nr_cv = NrmM2x4Nira8Analyzer14ConstEvaluator_eval((NrM2x4Nira8Analyzer14ConstEvaluator*)Nr_ev, ((NrM2x4Nira6Parser4Node*)Nr_ma), NrxConstString("", 0ULL));
             if ((((NrM2x4Nira8Analyzer8ConstVal*)Nr_cv)->Nr_kind == NrM2x4Nira8Analyzer12ConstValKind_error)) {
                 NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_ma)->Nr_range, ((NrM2x4Nira8Analyzer8ConstVal*)Nr_cv)->Nr_errorMsg);
-                NrM2x4Nira6Parser4Type* Nry__rc_t3474 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
+                NrM2x4Nira6Parser4Type* Nry__rc_t3478 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
                 NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-                ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3474;
-                NrM2x4Nira6Parser4Node* Nry__rc_t3475 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+                ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3478;
+                NrM2x4Nira6Parser4Node* Nry__rc_t3479 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
                 NrxRelease(Nr_cv);
                 NrxRelease(Nr_ev);
                 NrxRelease(Nr_typeSym);
@@ -51029,11 +50460,11 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkMemberAccess(Nr
                 NrxRelease(Nr_orig);
                 NrxRelease(Nr_ma);
                 NrxRelease(Nr_scope);
-                return Nry__rc_t3475;
+                return Nry__rc_t3479;
             }
             NrM2x4Nira6Parser4Node* Nr_lit = NrmM2x4Nira8Analyzer14ConstEvaluator_toLiteralNode((NrM2x4Nira8Analyzer14ConstEvaluator*)Nr_ev, ((NrM2x4Nira6Parser4Node*)Nr_ma)->Nr_range, Nr_cv);
             if ((Nr_lit != NULL)) {
-                NrM2x4Nira6Parser4Node* Nry__rc_t3476 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_lit, NULL);
+                NrM2x4Nira6Parser4Node* Nry__rc_t3480 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_lit, NULL);
                 NrxRelease(Nr_lit);
                 NrxRelease(Nr_cv);
                 NrxRelease(Nr_ev);
@@ -51043,25 +50474,25 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkMemberAccess(Nr
                 NrxRelease(Nr_orig);
                 NrxRelease(Nr_ma);
                 NrxRelease(Nr_scope);
-                return Nry__rc_t3476;
+                return Nry__rc_t3480;
             }
             NrxRelease(Nr_lit);
             NrxRelease(Nr_cv);
             NrxRelease(Nr_ev);
         }
         if (((Nr_typeSym != NULL) && (((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_typeSym)->Nr_kind == NrM2x4Nira8Analyzer10SymbolKind_enum) || (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_typeSym)->Nr_kind == NrM2x4Nira8Analyzer10SymbolKind_builtinType))))) {
-            NrM2x4Nira6Parser4Type* Nry__rc_t3477 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_typeSym)->Nr_type));
+            NrM2x4Nira6Parser4Type* Nry__rc_t3481 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_typeSym)->Nr_type));
             NrxRelease(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser2ID*)(((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_target)))->Nr_type);
-            ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser2ID*)(((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_target)))->Nr_type = Nry__rc_t3477;
+            ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser2ID*)(((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_target)))->Nr_type = Nry__rc_t3481;
             NrM2x4Nira8Analyzer10SymbolInfo* Nr_mem = NrmM2x4Nira8Analyzer15AnalyzerContext_lookupMemberInType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_typeSym, ((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member);
             if ((Nr_mem == NULL)) {
-                Nr_String Nry__rc_t3478 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxConstString("'", 1ULL), NrxConstString("", 0ULL), false, false), Nr_targetName, true, false), NrxConstString("' has no member '", 17ULL), true, false), ((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member, true, false), NrxConstString("'", 1ULL), true, false);
-                NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_ma)->Nr_range, Nry__rc_t3478);
-                Nrrr6String(Nry__rc_t3478);
-                NrM2x4Nira6Parser4Type* Nry__rc_t3479 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
+                Nr_String Nry__rc_t3482 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxConstString("'", 1ULL), NrxConstString("", 0ULL), false, false), Nr_targetName, true, false), NrxConstString("' has no member '", 17ULL), true, false), ((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member, true, false), NrxConstString("'", 1ULL), true, false);
+                NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_ma)->Nr_range, Nry__rc_t3482);
+                Nrrr6String(Nry__rc_t3482);
+                NrM2x4Nira6Parser4Type* Nry__rc_t3483 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
                 NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-                ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3479;
-                NrM2x4Nira6Parser4Node* Nry__rc_t3480 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+                ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3483;
+                NrM2x4Nira6Parser4Node* Nry__rc_t3484 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
                 NrxRelease(Nr_mem);
                 NrxRelease(Nr_typeSym);
                 Nrrr6String(Nr_targetName);
@@ -51069,13 +50500,13 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkMemberAccess(Nr
                 NrxRelease(Nr_orig);
                 NrxRelease(Nr_ma);
                 NrxRelease(Nr_scope);
-                return Nry__rc_t3480;
+                return Nry__rc_t3484;
             }
             NrmM2x4Nira8Analyzer15AnalyzerContext_checkSymbolVisibility((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_scope, Nr_mem, ((NrM2x4Nira6Parser4Node*)Nr_ma)->Nr_range);
-            NrM2x4Nira6Parser4Type* Nry__rc_t3481 = ((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_mem)->Nr_type != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_mem)->Nr_type)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_typeSym)->Nr_type)))));
+            NrM2x4Nira6Parser4Type* Nry__rc_t3485 = ((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_mem)->Nr_type != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_mem)->Nr_type)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_typeSym)->Nr_type)))));
             NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-            ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3481;
-            NrM2x4Nira6Parser4Node* Nry__rc_t3482 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+            ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3485;
+            NrM2x4Nira6Parser4Node* Nry__rc_t3486 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
             NrxRelease(Nr_mem);
             NrxRelease(Nr_typeSym);
             Nrrr6String(Nr_targetName);
@@ -51083,7 +50514,7 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkMemberAccess(Nr
             NrxRelease(Nr_orig);
             NrxRelease(Nr_ma);
             NrxRelease(Nr_scope);
-            return Nry__rc_t3482;
+            return Nry__rc_t3486;
         }
         NrxRelease(Nr_typeSym);
         Nrrr6String(Nr_targetName);
@@ -51091,57 +50522,57 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkMemberAccess(Nr
         if ((((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_target != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_target)->type_info, &Nrti_NrM2x4Nira6Parser12MemberAccess))) {
             NrM2x4Nira8Analyzer10SymbolInfo* Nr_typeSym = NrmM2x4Nira8Analyzer13PassTypeCheck_resolveCalleeSymbol((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser12MemberAccess*)(((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_target))));
             if (((Nr_typeSym != NULL) && ((((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_typeSym)->Nr_kind == NrM2x4Nira8Analyzer10SymbolKind_enum) || (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_typeSym)->Nr_kind == NrM2x4Nira8Analyzer10SymbolKind_builtinType)) || ((((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_typeSym)->Nr_kind == NrM2x4Nira8Analyzer10SymbolKind_class) && (NrA6String_count(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_typeSym)->Nr_modulePath) > 0LL)) && NrxStringEq(NrA6String_get(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_typeSym)->Nr_modulePath, 0LL), NrxConstString("C", 1ULL)))))))) {
-                NrM2x4Nira6Parser4Node* Nry__rc_t3483 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser12MemberAccess*)(((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_target))), NULL);
+                NrM2x4Nira6Parser4Node* Nry__rc_t3487 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser12MemberAccess*)(((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_target))), NULL);
                 NrxRelease(((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_target);
-                ((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_target = Nry__rc_t3483;
+                ((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_target = Nry__rc_t3487;
                 NrM2x4Nira8Analyzer10SymbolInfo* Nr_mem = NrmM2x4Nira8Analyzer15AnalyzerContext_lookupMemberInType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_typeSym, ((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member);
                 if ((Nr_mem == NULL)) {
-                    Nr_String Nry__rc_t3484 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxConstString("'", 1ULL), NrxConstString("", 0ULL), false, false), ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_typeSym)->Nr_name, true, false), NrxConstString("' has no member '", 17ULL), true, false), ((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member, true, false), NrxConstString("'", 1ULL), true, false);
-                    NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_ma)->Nr_range, Nry__rc_t3484);
-                    Nrrr6String(Nry__rc_t3484);
-                    NrM2x4Nira6Parser4Type* Nry__rc_t3485 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
+                    Nr_String Nry__rc_t3488 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxConstString("'", 1ULL), NrxConstString("", 0ULL), false, false), ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_typeSym)->Nr_name, true, false), NrxConstString("' has no member '", 17ULL), true, false), ((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member, true, false), NrxConstString("'", 1ULL), true, false);
+                    NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_ma)->Nr_range, Nry__rc_t3488);
+                    Nrrr6String(Nry__rc_t3488);
+                    NrM2x4Nira6Parser4Type* Nry__rc_t3489 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
                     NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-                    ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3485;
-                    NrM2x4Nira6Parser4Node* Nry__rc_t3486 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+                    ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3489;
+                    NrM2x4Nira6Parser4Node* Nry__rc_t3490 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
                     NrxRelease(Nr_mem);
                     NrxRelease(Nr_typeSym);
                     NrxRelease(Nr_modScope);
                     NrxRelease(Nr_orig);
                     NrxRelease(Nr_ma);
                     NrxRelease(Nr_scope);
-                    return Nry__rc_t3486;
+                    return Nry__rc_t3490;
                 }
                 NrmM2x4Nira8Analyzer15AnalyzerContext_checkSymbolVisibility((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_scope, Nr_mem, ((NrM2x4Nira6Parser4Node*)Nr_ma)->Nr_range);
-                NrM2x4Nira6Parser4Type* Nry__rc_t3487 = ((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_mem)->Nr_type != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_mem)->Nr_type)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_typeSym)->Nr_type)))));
+                NrM2x4Nira6Parser4Type* Nry__rc_t3491 = ((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_mem)->Nr_type != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_mem)->Nr_type)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_typeSym)->Nr_type)))));
                 NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-                ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3487;
-                NrM2x4Nira6Parser4Node* Nry__rc_t3488 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+                ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3491;
+                NrM2x4Nira6Parser4Node* Nry__rc_t3492 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
                 NrxRelease(Nr_mem);
                 NrxRelease(Nr_typeSym);
                 NrxRelease(Nr_modScope);
                 NrxRelease(Nr_orig);
                 NrxRelease(Nr_ma);
                 NrxRelease(Nr_scope);
-                return Nry__rc_t3488;
+                return Nry__rc_t3492;
             }
             NrxRelease(Nr_typeSym);
         }
     }
     NrM2x4Nira6Parser4Node* Nr_checkedTarget = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_target, NULL);
-    NrM2x4Nira6Parser4Node* Nry__rc_t3489 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_checkedTarget));
+    NrM2x4Nira6Parser4Node* Nry__rc_t3493 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_checkedTarget));
     NrxRelease(((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_target);
-    ((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_target = Nry__rc_t3489;
+    ((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_target = Nry__rc_t3493;
     Nr_String Nr_pathKey = NrmM2x4Nira8Analyzer13PassTypeCheck_buildAccessPath((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_orig);
     if ((NrxStringCount(Nr_pathKey) > 0LL)) {
         NrM2x4Nira8Analyzer10NarrowFact* Nr_narrowedFact = NrmM2x4Nira8Analyzer13PassTypeCheck_lookupNarrowedFact((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_pathKey);
         if ((Nr_narrowedFact != NULL)) {
             if ((((NrM2x4Nira8Analyzer10NarrowFact*)Nr_narrowedFact)->Nr_isWeakRef && (NrxStringCount(((NrM2x4Nira8Analyzer10NarrowFact*)Nr_narrowedFact)->Nr_lockVar) > 0LL))) {
                 NrM2x4Nira6Parser2ID* Nr_lockedId = NrnM2x4Nira6Parser2ID(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_range, ((NrM2x4Nira8Analyzer10NarrowFact*)Nr_narrowedFact)->Nr_lockVar);
-                NrM2x4Nira6Parser4Type* Nry__rc_t3490 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10NarrowFact*)Nr_narrowedFact)->Nr_type));
+                NrM2x4Nira6Parser4Type* Nry__rc_t3494 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10NarrowFact*)Nr_narrowedFact)->Nr_type));
                 NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_lockedId)->Nr_type);
-                ((NrM2x4Nira6Parser4Node*)Nr_lockedId)->Nr_type = Nry__rc_t3490;
+                ((NrM2x4Nira6Parser4Node*)Nr_lockedId)->Nr_type = Nry__rc_t3494;
                 ((NrM2x4Nira6Parser4Node*)Nr_lockedId)->Nr_isGenerated = 1;
-                NrM2x4Nira6Parser2ID* Nry__rc_t3491 = ((NrM2x4Nira6Parser2ID*)NrxRetain(Nr_lockedId));
+                NrM2x4Nira6Parser2ID* Nry__rc_t3495 = ((NrM2x4Nira6Parser2ID*)NrxRetain(Nr_lockedId));
                 NrxRelease(Nr_lockedId);
                 NrxRelease(Nr_narrowedFact);
                 Nrrr6String(Nr_pathKey);
@@ -51150,12 +50581,12 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkMemberAccess(Nr
                 NrxRelease(Nr_orig);
                 NrxRelease(Nr_ma);
                 NrxRelease(Nr_scope);
-                return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3491);
+                return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3495);
             }
-            NrM2x4Nira6Parser4Type* Nry__rc_t3492 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10NarrowFact*)Nr_narrowedFact)->Nr_type));
+            NrM2x4Nira6Parser4Type* Nry__rc_t3496 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10NarrowFact*)Nr_narrowedFact)->Nr_type));
             NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-            ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3492;
-            NrM2x4Nira6Parser4Node* Nry__rc_t3493 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+            ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3496;
+            NrM2x4Nira6Parser4Node* Nry__rc_t3497 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
             NrxRelease(Nr_narrowedFact);
             Nrrr6String(Nr_pathKey);
             NrxRelease(Nr_checkedTarget);
@@ -51163,7 +50594,7 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkMemberAccess(Nr
             NrxRelease(Nr_orig);
             NrxRelease(Nr_ma);
             NrxRelease(Nr_scope);
-            return Nry__rc_t3493;
+            return Nry__rc_t3497;
         }
         NrxRelease(Nr_narrowedFact);
     }
@@ -51171,43 +50602,13 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkMemberAccess(Nr
     if ((((NrM2x4Nira6Parser4Node*)Nr_checkedTarget)->Nr_type != NULL)) {
         NrM2x4Nira6Parser4Type* Nr_ct = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_checkedTarget)->Nr_type, Nr_scope);
         if ((Nr_ct != NULL)) {
-            NrM2x4Nira6Parser4Type* Nry__rc_t3494 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_ct));
+            NrM2x4Nira6Parser4Type* Nry__rc_t3498 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_ct));
             NrxRelease(Nr_tt);
-            Nr_tt = Nry__rc_t3494;
+            Nr_tt = Nry__rc_t3498;
         }
         NrxRelease(Nr_ct);
     }
     if ((Nr_tt != NULL && NrxIsSubclass(((NrxObject*)Nr_tt)->type_info, &Nrti_NrM2x4Nira6Parser11UnknownType))) {
-        NrM2x4Nira6Parser4Type* Nry__rc_t3495 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
-        NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3495;
-        NrM2x4Nira6Parser4Node* Nry__rc_t3496 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
-        NrxRelease(Nr_tt);
-        Nrrr6String(Nr_pathKey);
-        NrxRelease(Nr_checkedTarget);
-        NrxRelease(Nr_modScope);
-        NrxRelease(Nr_orig);
-        NrxRelease(Nr_ma);
-        NrxRelease(Nr_scope);
-        return Nry__rc_t3496;
-    }
-    if ((Nr_tt != NULL && NrxIsSubclass(((NrxObject*)Nr_tt)->type_info, &Nrti_NrM2x4Nira6Parser12OptionalType))) {
-        NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_ma)->Nr_range, NrxConstString("cannot access member on nullable type without null check", 56ULL));
-        NrM2x4Nira6Parser4Type* Nry__rc_t3497 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
-        NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3497;
-        NrM2x4Nira6Parser4Node* Nry__rc_t3498 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
-        NrxRelease(Nr_tt);
-        Nrrr6String(Nr_pathKey);
-        NrxRelease(Nr_checkedTarget);
-        NrxRelease(Nr_modScope);
-        NrxRelease(Nr_orig);
-        NrxRelease(Nr_ma);
-        NrxRelease(Nr_scope);
-        return Nry__rc_t3498;
-    }
-    if ((NrmM2x4Nira8Analyzer15AnalyzerContext_isWeakRefType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_tt) && (!NrxStringEq(((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member, NrxConstString("value", 5ULL))))) {
-        NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_ma)->Nr_range, NrxConstString("cannot access member on WeakRef without null check", 50ULL));
         NrM2x4Nira6Parser4Type* Nry__rc_t3499 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
         NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
         ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3499;
@@ -51221,55 +50622,12 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkMemberAccess(Nr
         NrxRelease(Nr_scope);
         return Nry__rc_t3500;
     }
-    if ((Nr_tt != NULL && NrxIsSubclass(((NrxObject*)Nr_tt)->type_info, &Nrti_NrM2x4Nira6Parser9TupleType))) {
-        NrAM2x4Nira6Parser16TupleTypeElement Nry__rc_t3501 = NrraAM2x4Nira6Parser16TupleTypeElement(((NrM2x4Nira6Parser9TupleType*)((NrM2x4Nira6Parser9TupleType*)(Nr_tt)))->Nr_elements);
-        NrAM2x4Nira6Parser16TupleTypeElement NryTmp825 = Nry__rc_t3501;
-        Nr_Int NryTmp826 = NrAM2x4Nira6Parser16TupleTypeElement_count(NryTmp825);
-        for (Nr_Int NryTmp827 = 0; NryTmp827 < NryTmp826; NryTmp827++) {
-            NrM2x4Nira6Parser16TupleTypeElement* Nr_el = ((NrM2x4Nira6Parser16TupleTypeElement*)NrxRetain(NryTmp825.heap->items[NryTmp827]));
-            if (NrxStringEq(((NrM2x4Nira6Parser16TupleTypeElement*)Nr_el)->Nr_name, ((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member)) {
-                NrM2x4Nira6Parser4Type* Nry__rc_t3502 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser16TupleTypeElement*)Nr_el)->Nr_elemType));
-                NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-                ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3502;
-                NrM2x4Nira6Parser4Node* Nry__rc_t3503 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
-                NrxRelease(Nr_el);
-                NrrrAM2x4Nira6Parser16TupleTypeElement(Nry__rc_t3501);
-                NrxRelease(Nr_tt);
-                Nrrr6String(Nr_pathKey);
-                NrxRelease(Nr_checkedTarget);
-                NrxRelease(Nr_modScope);
-                NrxRelease(Nr_orig);
-                NrxRelease(Nr_ma);
-                NrxRelease(Nr_scope);
-                return Nry__rc_t3503;
-            }
-            NrxRelease(Nr_el);
-        }
-        NrrrAM2x4Nira6Parser16TupleTypeElement(Nry__rc_t3501);
-        if ((((NrxStringCount(((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member) == 1LL) && (NrxStringGet(((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member, 0LL) >= 97)) && (NrxStringGet(((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member, 0LL) <= 122))) {
-            Nr_Int Nr_idx = ((((Nr_Int)NrxStringGet(((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member, 0LL))) - (((Nr_Int)97)));
-            if (((Nr_idx >= 0LL) && (Nr_idx < NrAM2x4Nira6Parser16TupleTypeElement_count(((NrM2x4Nira6Parser9TupleType*)((NrM2x4Nira6Parser9TupleType*)(Nr_tt)))->Nr_elements)))) {
-                NrM2x4Nira6Parser4Type* Nry__rc_t3504 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser16TupleTypeElement*)NrAM2x4Nira6Parser16TupleTypeElement_get(((NrM2x4Nira6Parser9TupleType*)((NrM2x4Nira6Parser9TupleType*)(Nr_tt)))->Nr_elements, Nr_idx))->Nr_elemType));
-                NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-                ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3504;
-                NrM2x4Nira6Parser4Node* Nry__rc_t3505 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
-                NrxRelease(Nr_tt);
-                Nrrr6String(Nr_pathKey);
-                NrxRelease(Nr_checkedTarget);
-                NrxRelease(Nr_modScope);
-                NrxRelease(Nr_orig);
-                NrxRelease(Nr_ma);
-                NrxRelease(Nr_scope);
-                return Nry__rc_t3505;
-            }
-        }
-        Nr_String Nry__rc_t3506 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxConstString("tuple has no field '", 20ULL), NrxConstString("", 0ULL), false, false), ((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member, true, false), NrxConstString("'", 1ULL), true, false);
-        NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_ma)->Nr_range, Nry__rc_t3506);
-        Nrrr6String(Nry__rc_t3506);
-        NrM2x4Nira6Parser4Type* Nry__rc_t3507 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
+    if ((Nr_tt != NULL && NrxIsSubclass(((NrxObject*)Nr_tt)->type_info, &Nrti_NrM2x4Nira6Parser12OptionalType))) {
+        NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_ma)->Nr_range, NrxConstString("cannot access member on nullable type without null check", 56ULL));
+        NrM2x4Nira6Parser4Type* Nry__rc_t3501 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
         NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3507;
-        NrM2x4Nira6Parser4Node* Nry__rc_t3508 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3501;
+        NrM2x4Nira6Parser4Node* Nry__rc_t3502 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
         NrxRelease(Nr_tt);
         Nrrr6String(Nr_pathKey);
         NrxRelease(Nr_checkedTarget);
@@ -51277,16 +50635,89 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkMemberAccess(Nr
         NrxRelease(Nr_orig);
         NrxRelease(Nr_ma);
         NrxRelease(Nr_scope);
-        return Nry__rc_t3508;
+        return Nry__rc_t3502;
+    }
+    if ((NrmM2x4Nira8Analyzer15AnalyzerContext_isWeakRefType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_tt) && (!NrxStringEq(((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member, NrxConstString("value", 5ULL))))) {
+        NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_ma)->Nr_range, NrxConstString("cannot access member on WeakRef without null check", 50ULL));
+        NrM2x4Nira6Parser4Type* Nry__rc_t3503 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
+        NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
+        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3503;
+        NrM2x4Nira6Parser4Node* Nry__rc_t3504 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+        NrxRelease(Nr_tt);
+        Nrrr6String(Nr_pathKey);
+        NrxRelease(Nr_checkedTarget);
+        NrxRelease(Nr_modScope);
+        NrxRelease(Nr_orig);
+        NrxRelease(Nr_ma);
+        NrxRelease(Nr_scope);
+        return Nry__rc_t3504;
+    }
+    if ((Nr_tt != NULL && NrxIsSubclass(((NrxObject*)Nr_tt)->type_info, &Nrti_NrM2x4Nira6Parser9TupleType))) {
+        NrAM2x4Nira6Parser16TupleTypeElement Nry__rc_t3505 = NrraAM2x4Nira6Parser16TupleTypeElement(((NrM2x4Nira6Parser9TupleType*)((NrM2x4Nira6Parser9TupleType*)(Nr_tt)))->Nr_elements);
+        NrAM2x4Nira6Parser16TupleTypeElement NryTmp825 = Nry__rc_t3505;
+        Nr_Int NryTmp826 = NrAM2x4Nira6Parser16TupleTypeElement_count(NryTmp825);
+        for (Nr_Int NryTmp827 = 0; NryTmp827 < NryTmp826; NryTmp827++) {
+            NrM2x4Nira6Parser16TupleTypeElement* Nr_el = ((NrM2x4Nira6Parser16TupleTypeElement*)NrxRetain(NryTmp825.heap->items[NryTmp827]));
+            if (NrxStringEq(((NrM2x4Nira6Parser16TupleTypeElement*)Nr_el)->Nr_name, ((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member)) {
+                NrM2x4Nira6Parser4Type* Nry__rc_t3506 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser16TupleTypeElement*)Nr_el)->Nr_elemType));
+                NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
+                ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3506;
+                NrM2x4Nira6Parser4Node* Nry__rc_t3507 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+                NrxRelease(Nr_el);
+                NrrrAM2x4Nira6Parser16TupleTypeElement(Nry__rc_t3505);
+                NrxRelease(Nr_tt);
+                Nrrr6String(Nr_pathKey);
+                NrxRelease(Nr_checkedTarget);
+                NrxRelease(Nr_modScope);
+                NrxRelease(Nr_orig);
+                NrxRelease(Nr_ma);
+                NrxRelease(Nr_scope);
+                return Nry__rc_t3507;
+            }
+            NrxRelease(Nr_el);
+        }
+        NrrrAM2x4Nira6Parser16TupleTypeElement(Nry__rc_t3505);
+        if ((((NrxStringCount(((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member) == 1LL) && (NrxStringGet(((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member, 0LL) >= 97)) && (NrxStringGet(((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member, 0LL) <= 122))) {
+            Nr_Int Nr_idx = ((((Nr_Int)NrxStringGet(((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member, 0LL))) - (((Nr_Int)97)));
+            if (((Nr_idx >= 0LL) && (Nr_idx < NrAM2x4Nira6Parser16TupleTypeElement_count(((NrM2x4Nira6Parser9TupleType*)((NrM2x4Nira6Parser9TupleType*)(Nr_tt)))->Nr_elements)))) {
+                NrM2x4Nira6Parser4Type* Nry__rc_t3508 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser16TupleTypeElement*)NrAM2x4Nira6Parser16TupleTypeElement_get(((NrM2x4Nira6Parser9TupleType*)((NrM2x4Nira6Parser9TupleType*)(Nr_tt)))->Nr_elements, Nr_idx))->Nr_elemType));
+                NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
+                ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3508;
+                NrM2x4Nira6Parser4Node* Nry__rc_t3509 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+                NrxRelease(Nr_tt);
+                Nrrr6String(Nr_pathKey);
+                NrxRelease(Nr_checkedTarget);
+                NrxRelease(Nr_modScope);
+                NrxRelease(Nr_orig);
+                NrxRelease(Nr_ma);
+                NrxRelease(Nr_scope);
+                return Nry__rc_t3509;
+            }
+        }
+        Nr_String Nry__rc_t3510 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxConstString("tuple has no field '", 20ULL), NrxConstString("", 0ULL), false, false), ((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member, true, false), NrxConstString("'", 1ULL), true, false);
+        NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_ma)->Nr_range, Nry__rc_t3510);
+        Nrrr6String(Nry__rc_t3510);
+        NrM2x4Nira6Parser4Type* Nry__rc_t3511 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
+        NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
+        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3511;
+        NrM2x4Nira6Parser4Node* Nry__rc_t3512 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+        NrxRelease(Nr_tt);
+        Nrrr6String(Nr_pathKey);
+        NrxRelease(Nr_checkedTarget);
+        NrxRelease(Nr_modScope);
+        NrxRelease(Nr_orig);
+        NrxRelease(Nr_ma);
+        NrxRelease(Nr_scope);
+        return Nry__rc_t3512;
     }
     if ((Nr_tt != NULL && NrxIsSubclass(((NrxObject*)Nr_tt)->type_info, &Nrti_NrM2x4Nira6Parser11GenericType))) {
         if ((((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_tt)))->Nr_baseType != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_tt)))->Nr_baseType)->type_info, &Nrti_NrM2x4Nira6Parser10MemberType))) {
             NrM2x4Nira6Parser10MemberType* Nr_mt = ((NrM2x4Nira6Parser10MemberType*)NrxRetain(((NrM2x4Nira6Parser10MemberType*)(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_tt)))->Nr_baseType))));
             if ((((((((NrM2x4Nira6Parser10MemberType*)Nr_mt)->Nr_baseType != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira6Parser10MemberType*)Nr_mt)->Nr_baseType)->type_info, &Nrti_NrM2x4Nira6Parser8UnitType)) && NrxStringEq(((NrM2x4Nira6Parser8UnitType*)((NrM2x4Nira6Parser8UnitType*)(((NrM2x4Nira6Parser10MemberType*)Nr_mt)->Nr_baseType)))->Nr_symbol, NrxConstString("C", 1ULL))) && NrxStringEq(((NrM2x4Nira6Parser10MemberType*)Nr_mt)->Nr_member, NrxConstString("Pointer", 7ULL))) && NrxStringEq(((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member, NrxConstString("value", 5ULL))) && (NrAM2x4Nira6Parser4Type_count(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_tt)))->Nr_args) >= 1LL))) {
-                NrM2x4Nira6Parser4Type* Nry__rc_t3509 = ((NrM2x4Nira6Parser4Type*)NrxRetain(NrAM2x4Nira6Parser4Type_get(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_tt)))->Nr_args, 0LL)));
+                NrM2x4Nira6Parser4Type* Nry__rc_t3513 = ((NrM2x4Nira6Parser4Type*)NrxRetain(NrAM2x4Nira6Parser4Type_get(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_tt)))->Nr_args, 0LL)));
                 NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-                ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3509;
-                NrM2x4Nira6Parser4Node* Nry__rc_t3510 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+                ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3513;
+                NrM2x4Nira6Parser4Node* Nry__rc_t3514 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
                 NrxRelease(Nr_mt);
                 NrxRelease(Nr_tt);
                 Nrrr6String(Nr_pathKey);
@@ -51295,7 +50726,7 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkMemberAccess(Nr
                 NrxRelease(Nr_orig);
                 NrxRelease(Nr_ma);
                 NrxRelease(Nr_scope);
-                return Nry__rc_t3510;
+                return Nry__rc_t3514;
             }
             NrxRelease(Nr_mt);
         }
@@ -51304,15 +50735,15 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkMemberAccess(Nr
     if (((Nr_foundMem.Nr_found) && ((Nr_foundMem.Nr_memSym) != NULL))) {
         NrM2x4Nira8Analyzer10SymbolInfo* Nr_mem = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain((Nr_foundMem.Nr_memSym)));
         if ((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_mem)->Nr_kind == NrM2x4Nira8Analyzer10SymbolKind_creator)) {
-            Nr_String Nry__rc_t3511 = NrM2x4Nira6Parser12typeToString(Nr_tt);
-            Nr_String Nry__rc_t3512 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxConstString("creator '", 9ULL), NrxConstString("", 0ULL), false, false), ((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member, true, false), NrxConstString("' must be called on type '", 26ULL), true, false), Nry__rc_t3511, true, false), NrxConstString("', not an instance", 18ULL), true, false);
-            NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_ma)->Nr_range, Nry__rc_t3512);
-            Nrrr6String(Nry__rc_t3512);
-            Nrrr6String(Nry__rc_t3511);
-            NrM2x4Nira6Parser4Type* Nry__rc_t3513 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
+            Nr_String Nry__rc_t3515 = NrM2x4Nira6Parser12typeToString(Nr_tt);
+            Nr_String Nry__rc_t3516 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxConstString("creator '", 9ULL), NrxConstString("", 0ULL), false, false), ((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member, true, false), NrxConstString("' must be called on type '", 26ULL), true, false), Nry__rc_t3515, true, false), NrxConstString("', not an instance", 18ULL), true, false);
+            NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_ma)->Nr_range, Nry__rc_t3516);
+            Nrrr6String(Nry__rc_t3516);
+            Nrrr6String(Nry__rc_t3515);
+            NrM2x4Nira6Parser4Type* Nry__rc_t3517 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
             NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-            ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3513;
-            NrM2x4Nira6Parser4Node* Nry__rc_t3514 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+            ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3517;
+            NrM2x4Nira6Parser4Node* Nry__rc_t3518 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
             NrxRelease(Nr_mem);
             NrrrT3xN5found4BoolN6memSymOM2x4Nira8Analyzer10SymbolInfoN10memberTypeOM2x4Nira6Parser4Type(Nr_foundMem);
             NrxRelease(Nr_tt);
@@ -51322,26 +50753,26 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkMemberAccess(Nr
             NrxRelease(Nr_orig);
             NrxRelease(Nr_ma);
             NrxRelease(Nr_scope);
-            return Nry__rc_t3514;
+            return Nry__rc_t3518;
         }
         NrmM2x4Nira8Analyzer15AnalyzerContext_checkSymbolVisibility((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_scope, Nr_mem, ((NrM2x4Nira6Parser4Node*)Nr_ma)->Nr_range);
         NrM2x4Nira6Parser4Type* Nr_memType = ((NrM2x4Nira6Parser4Type*)NrxRetain((Nr_foundMem.Nr_memberType)));
         if (((Nr_wrapThrowingGetter && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_mem)->Nr_declNode != NULL)) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_mem)->Nr_declNode != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_mem)->Nr_declNode)->type_info, &Nrti_NrM2x4Nira6Parser12PropertyDecl)))) {
             NrM2x4Nira6Parser12PropertyDecl* Nr_prop = ((NrM2x4Nira6Parser12PropertyDecl*)NrxRetain(((NrM2x4Nira6Parser12PropertyDecl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_mem)->Nr_declNode))));
             if ((((NrM2x4Nira6Parser12PropertyDecl*)Nr_prop)->Nr_getterCanThrow && (!NrmM2x4Nira8Analyzer15AnalyzerContext_isErrorType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_memType)))) {
-                NrM2x4Nira6Parser4Type* Nry__rc_t3515 = ((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser9ErrorType(Nr_memType));
+                NrM2x4Nira6Parser4Type* Nry__rc_t3519 = ((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser9ErrorType(Nr_memType));
                 NrxRelease(Nr_memType);
-                Nr_memType = Nry__rc_t3515;
+                Nr_memType = Nry__rc_t3519;
             }
             NrxRelease(Nr_prop);
         }
-        Nr_String Nry__rc_t3516 = NrmM2x4Nira8Analyzer13PassTypeCheck_buildAccessPath((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_orig);
-        NrM2x4Nira6Parser4Type* Nr_narrowed = NrmM2x4Nira8Analyzer13PassTypeCheck_lookupNarrowedType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nry__rc_t3516);
-        Nrrr6String(Nry__rc_t3516);
-        NrM2x4Nira6Parser4Type* Nry__rc_t3517 = ((Nr_narrowed != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_narrowed)))) : ((NrM2x4Nira6Parser4Type*)((((Nr_memType != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_memType)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown)))))))));
+        Nr_String Nry__rc_t3520 = NrmM2x4Nira8Analyzer13PassTypeCheck_buildAccessPath((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_orig);
+        NrM2x4Nira6Parser4Type* Nr_narrowed = NrmM2x4Nira8Analyzer13PassTypeCheck_lookupNarrowedType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nry__rc_t3520);
+        Nrrr6String(Nry__rc_t3520);
+        NrM2x4Nira6Parser4Type* Nry__rc_t3521 = ((Nr_narrowed != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_narrowed)))) : ((NrM2x4Nira6Parser4Type*)((((Nr_memType != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_memType)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown)))))))));
         NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3517;
-        NrM2x4Nira6Parser4Node* Nry__rc_t3518 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3521;
+        NrM2x4Nira6Parser4Node* Nry__rc_t3522 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
         NrxRelease(Nr_narrowed);
         NrxRelease(Nr_memType);
         NrxRelease(Nr_mem);
@@ -51353,17 +50784,17 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkMemberAccess(Nr
         NrxRelease(Nr_orig);
         NrxRelease(Nr_ma);
         NrxRelease(Nr_scope);
-        return Nry__rc_t3518;
+        return Nry__rc_t3522;
     }
-    Nr_String Nry__rc_t3519 = NrM2x4Nira6Parser12typeToString(Nr_tt);
-    Nr_String Nry__rc_t3520 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxConstString("type '", 6ULL), NrxConstString("", 0ULL), false, false), Nry__rc_t3519, true, false), NrxConstString("' has no member '", 17ULL), true, false), ((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member, true, false), NrxConstString("'", 1ULL), true, false);
-    NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_ma)->Nr_range, Nry__rc_t3520);
-    Nrrr6String(Nry__rc_t3520);
-    Nrrr6String(Nry__rc_t3519);
-    NrM2x4Nira6Parser4Type* Nry__rc_t3521 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
+    Nr_String Nry__rc_t3523 = NrM2x4Nira6Parser12typeToString(Nr_tt);
+    Nr_String Nry__rc_t3524 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxConstString("type '", 6ULL), NrxConstString("", 0ULL), false, false), Nry__rc_t3523, true, false), NrxConstString("' has no member '", 17ULL), true, false), ((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member, true, false), NrxConstString("'", 1ULL), true, false);
+    NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_ma)->Nr_range, Nry__rc_t3524);
+    Nrrr6String(Nry__rc_t3524);
+    Nrrr6String(Nry__rc_t3523);
+    NrM2x4Nira6Parser4Type* Nry__rc_t3525 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
     NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-    ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3521;
-    NrM2x4Nira6Parser4Node* Nry__rc_t3522 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+    ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3525;
+    NrM2x4Nira6Parser4Node* Nry__rc_t3526 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
     NrrrT3xN5found4BoolN6memSymOM2x4Nira8Analyzer10SymbolInfoN10memberTypeOM2x4Nira6Parser4Type(Nr_foundMem);
     NrxRelease(Nr_tt);
     Nrrr6String(Nr_pathKey);
@@ -51372,7 +50803,7 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkMemberAccess(Nr
     NrxRelease(Nr_orig);
     NrxRelease(Nr_ma);
     NrxRelease(Nr_scope);
-    return Nry__rc_t3522;
+    return Nry__rc_t3526;
 }
 
 NrM2x4Nira8Analyzer5Scope* NrmM2x4Nira8Analyzer13PassTypeCheck_tryResolveModuleScope(NrM2x4Nira8Analyzer13PassTypeCheck* Nr_self, NrM2x4Nira8Analyzer5Scope* Nr_scope, NrM2x4Nira6Parser4Node* Nr_node) {
@@ -51387,20 +50818,20 @@ NrM2x4Nira8Analyzer5Scope* NrmM2x4Nira8Analyzer13PassTypeCheck_tryResolveModuleS
         Nr_String Nr_name = Nrra6String(((NrM2x4Nira6Parser2ID*)((NrM2x4Nira6Parser2ID*)(Nr_node)))->Nr_symbol);
         NrM2x4Nira8Analyzer10SymbolInfo* Nr_sym = NrmM2x4Nira8Analyzer15AnalyzerContext_lookupSymbol((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_scope, Nr_name);
         if (((Nr_sym != NULL) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_kind == NrM2x4Nira8Analyzer10SymbolKind_module))) {
-            NrM2x4Nira8Analyzer5Scope* Nry__rc_t3523 = ((NrM2x4Nira8Analyzer5Scope*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_memberScope));
+            NrM2x4Nira8Analyzer5Scope* Nry__rc_t3527 = ((NrM2x4Nira8Analyzer5Scope*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_memberScope));
             NrxRelease(Nr_sym);
             Nrrr6String(Nr_name);
             NrxRelease(Nr_node);
             NrxRelease(Nr_scope);
-            return Nry__rc_t3523;
+            return Nry__rc_t3527;
         }
         if (NrH6StringM2x4Nira8Analyzer5Scope_has(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_moduleScopes, Nr_name)) {
-            NrM2x4Nira8Analyzer5Scope* Nry__rc_t3524 = ((NrM2x4Nira8Analyzer5Scope*)NrxRetain(NrH6StringM2x4Nira8Analyzer5Scope_get(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_moduleScopes, Nr_name)));
+            NrM2x4Nira8Analyzer5Scope* Nry__rc_t3528 = ((NrM2x4Nira8Analyzer5Scope*)NrxRetain(NrH6StringM2x4Nira8Analyzer5Scope_get(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_moduleScopes, Nr_name)));
             NrxRelease(Nr_sym);
             Nrrr6String(Nr_name);
             NrxRelease(Nr_node);
             NrxRelease(Nr_scope);
-            return Nry__rc_t3524;
+            return Nry__rc_t3528;
         }
         NrxRelease(Nr_sym);
         Nrrr6String(Nr_name);
@@ -51413,12 +50844,12 @@ NrM2x4Nira8Analyzer5Scope* NrmM2x4Nira8Analyzer13PassTypeCheck_tryResolveModuleS
         if ((Nr_parentMod != NULL)) {
             NrM2x4Nira8Analyzer10SymbolInfo* Nr_sub = NrmM2x4Nira8Analyzer5Scope_lookupLocal((NrM2x4Nira8Analyzer5Scope*)Nr_parentMod, ((NrM2x4Nira6Parser12MemberAccess*)((NrM2x4Nira6Parser12MemberAccess*)(Nr_node)))->Nr_member);
             if (((Nr_sub != NULL) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sub)->Nr_kind == NrM2x4Nira8Analyzer10SymbolKind_module))) {
-                NrM2x4Nira8Analyzer5Scope* Nry__rc_t3525 = ((NrM2x4Nira8Analyzer5Scope*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sub)->Nr_memberScope));
+                NrM2x4Nira8Analyzer5Scope* Nry__rc_t3529 = ((NrM2x4Nira8Analyzer5Scope*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sub)->Nr_memberScope));
                 NrxRelease(Nr_sub);
                 NrxRelease(Nr_parentMod);
                 NrxRelease(Nr_node);
                 NrxRelease(Nr_scope);
-                return Nry__rc_t3525;
+                return Nry__rc_t3529;
             }
             NrxRelease(Nr_sub);
         }
@@ -51441,28 +50872,28 @@ NrM2x4Nira8Analyzer10SymbolInfo* NrmM2x4Nira8Analyzer13PassTypeCheck_resolveCall
         Nr_String Nr_name = Nrra6String(((NrM2x4Nira6Parser2ID*)((NrM2x4Nira6Parser2ID*)(Nr_node)))->Nr_symbol);
         NrM2x4Nira8Analyzer10SymbolInfo* Nr_sym = NrmM2x4Nira8Analyzer15AnalyzerContext_lookupSymbol((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_scope, Nr_name);
         if ((Nr_sym != NULL)) {
-            NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3526 = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(Nr_sym));
+            NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3530 = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(Nr_sym));
             NrxRelease(Nr_sym);
             Nrrr6String(Nr_name);
             NrxRelease(Nr_node);
             NrxRelease(Nr_scope);
-            return Nry__rc_t3526;
+            return Nry__rc_t3530;
         }
-        NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3527 = NrmM2x4Nira8Analyzer15AnalyzerContext_lookupTypeSymbol((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_scope, Nr_name);
+        NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3531 = NrmM2x4Nira8Analyzer15AnalyzerContext_lookupTypeSymbol((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_scope, Nr_name);
         NrxRelease(Nr_sym);
         Nrrr6String(Nr_name);
         NrxRelease(Nr_node);
         NrxRelease(Nr_scope);
-        return Nry__rc_t3527;
+        return Nry__rc_t3531;
     }
     if ((Nr_node != NULL && NrxIsSubclass(((NrxObject*)Nr_node)->type_info, &Nrti_NrM2x4Nira6Parser12MemberAccess))) {
         NrM2x4Nira8Analyzer5Scope* Nr_modScope = NrmM2x4Nira8Analyzer13PassTypeCheck_tryResolveModuleScope((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser12MemberAccess*)((NrM2x4Nira6Parser12MemberAccess*)(Nr_node)))->Nr_target);
         if ((Nr_modScope != NULL)) {
-            NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3528 = NrmM2x4Nira8Analyzer5Scope_lookupLocal((NrM2x4Nira8Analyzer5Scope*)Nr_modScope, ((NrM2x4Nira6Parser12MemberAccess*)((NrM2x4Nira6Parser12MemberAccess*)(Nr_node)))->Nr_member);
+            NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3532 = NrmM2x4Nira8Analyzer5Scope_lookupLocal((NrM2x4Nira8Analyzer5Scope*)Nr_modScope, ((NrM2x4Nira6Parser12MemberAccess*)((NrM2x4Nira6Parser12MemberAccess*)(Nr_node)))->Nr_member);
             NrxRelease(Nr_modScope);
             NrxRelease(Nr_node);
             NrxRelease(Nr_scope);
-            return Nry__rc_t3528;
+            return Nry__rc_t3532;
         }
         NrxRelease(Nr_modScope);
     }
@@ -51476,37 +50907,37 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkGenericArgs(NrM
     Nr_ga = ((NrM2x4Nira6Parser11GenericArgs*)NrxRetain(Nr_ga));
     Nr_orig = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
     NrM2x4Nira6Parser4Node* Nr_checkedTarget = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser11GenericArgs*)Nr_ga)->Nr_target, NULL);
-    NrM2x4Nira6Parser4Node* Nry__rc_t3529 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_checkedTarget));
+    NrM2x4Nira6Parser4Node* Nry__rc_t3533 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_checkedTarget));
     NrxRelease(((NrM2x4Nira6Parser11GenericArgs*)Nr_ga)->Nr_target);
-    ((NrM2x4Nira6Parser11GenericArgs*)Nr_ga)->Nr_target = Nry__rc_t3529;
+    ((NrM2x4Nira6Parser11GenericArgs*)Nr_ga)->Nr_target = Nry__rc_t3533;
     NrAM2x4Nira6Parser4Type Nr_argTypes = ((NrAM2x4Nira6Parser4Type){ .heap = NULL });
-    NrAM2x4Nira6Parser11TypeLiteral Nry__rc_t3530 = NrraAM2x4Nira6Parser11TypeLiteral(((NrM2x4Nira6Parser11GenericArgs*)Nr_ga)->Nr_args);
-    NrAM2x4Nira6Parser11TypeLiteral NryTmp828 = Nry__rc_t3530;
+    NrAM2x4Nira6Parser11TypeLiteral Nry__rc_t3534 = NrraAM2x4Nira6Parser11TypeLiteral(((NrM2x4Nira6Parser11GenericArgs*)Nr_ga)->Nr_args);
+    NrAM2x4Nira6Parser11TypeLiteral NryTmp828 = Nry__rc_t3534;
     Nr_Int NryTmp829 = NrAM2x4Nira6Parser11TypeLiteral_count(NryTmp828);
     for (Nr_Int NryTmp830 = 0; NryTmp830 < NryTmp829; NryTmp830++) {
         NrM2x4Nira6Parser11TypeLiteral* Nr_argLit = ((NrM2x4Nira6Parser11TypeLiteral*)NrxRetain(NryTmp828.heap->items[NryTmp830]));
         NrM2x4Nira6Parser4Type* Nr_ct = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_argLit)->Nr_type, Nr_scope);
-        NrM2x4Nira6Parser4Type* Nry__rc_t3531 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_ct));
+        NrM2x4Nira6Parser4Type* Nry__rc_t3535 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_ct));
         NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_argLit)->Nr_type);
-        ((NrM2x4Nira6Parser4Node*)Nr_argLit)->Nr_type = Nry__rc_t3531;
+        ((NrM2x4Nira6Parser4Node*)Nr_argLit)->Nr_type = Nry__rc_t3535;
         NrmM2x4Nira8Analyzer13PassTypeCheck_ensureMaterializedType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_ct, ((NrM2x4Nira6Parser4Node*)Nr_argLit)->Nr_range);
-        NrM2x4Nira6Parser4Type* Nry__rc_t3532 = ((Nr_ct != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_ct)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown)))));
-        NrAM2x4Nira6Parser4Type_append(NrAM2x4Nira6Parser4Type_uniq(&(Nr_argTypes)), Nry__rc_t3532);
-        NrxRelease(Nry__rc_t3532);
+        NrM2x4Nira6Parser4Type* Nry__rc_t3536 = ((Nr_ct != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_ct)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown)))));
+        NrAM2x4Nira6Parser4Type_append(NrAM2x4Nira6Parser4Type_uniq(&(Nr_argTypes)), Nry__rc_t3536);
+        NrxRelease(Nry__rc_t3536);
         NrxRelease(Nr_ct);
         NrxRelease(Nr_argLit);
     }
-    NrrrAM2x4Nira6Parser11TypeLiteral(Nry__rc_t3530);
+    NrrrAM2x4Nira6Parser11TypeLiteral(Nry__rc_t3534);
     if ((Nr_checkedTarget != NULL && NrxIsSubclass(((NrxObject*)Nr_checkedTarget)->type_info, &Nrti_NrM2x4Nira6Parser12MemberAccess))) {
         NrM2x4Nira8Analyzer5Scope* Nr_modScope = NrmM2x4Nira8Analyzer13PassTypeCheck_tryResolveModuleScope((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser12MemberAccess*)((NrM2x4Nira6Parser12MemberAccess*)(Nr_checkedTarget)))->Nr_target);
         if (((Nr_modScope == NULL) && (((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser12MemberAccess*)((NrM2x4Nira6Parser12MemberAccess*)(Nr_checkedTarget)))->Nr_target)->Nr_type != NULL))) {
             NrM2x4Nira6Parser4Type* Nr_recvType = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser12MemberAccess*)((NrM2x4Nira6Parser12MemberAccess*)(Nr_checkedTarget)))->Nr_target)->Nr_type, Nr_scope);
             NrT5xN5found4BoolN9origOwnerOM2x4Nira8Analyzer10SymbolInfoN8matOwnerOM2x4Nira8Analyzer10SymbolInfoN6memSymOM2x4Nira8Analyzer10SymbolInfoN10memberTypeOM2x4Nira6Parser4Type Nr_res = NrmM2x4Nira8Analyzer13PassTypeCheck_findMemberAndOwner((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_recvType, ((NrM2x4Nira6Parser12MemberAccess*)((NrM2x4Nira6Parser12MemberAccess*)(Nr_checkedTarget)))->Nr_member, ((NrM2x4Nira6Parser4Node*)Nr_ga)->Nr_range);
             if ((((((Nr_res.Nr_found) && ((Nr_res.Nr_memSym) != NULL)) && (((NrM2x4Nira8Analyzer10SymbolInfo*)(Nr_res.Nr_memSym))->Nr_kind == NrM2x4Nira8Analyzer10SymbolKind_func)) && (((NrM2x4Nira8Analyzer10SymbolInfo*)(Nr_res.Nr_memSym))->Nr_declNode != NULL)) && (((NrM2x4Nira8Analyzer10SymbolInfo*)(Nr_res.Nr_memSym))->Nr_declNode != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira8Analyzer10SymbolInfo*)(Nr_res.Nr_memSym))->Nr_declNode)->type_info, &Nrti_NrM2x4Nira6Parser8FuncDecl)))) {
-                NrM2x4Nira6Parser4Type* Nry__rc_t3533 = NrmM2x4Nira8Analyzer13PassTypeCheck_materializeFunc((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, (Nr_res.Nr_memSym), (Nr_res.Nr_matOwner), (Nr_res.Nr_origOwner), Nr_argTypes, ((NrM2x4Nira6Parser4Node*)Nr_ga)->Nr_range);
+                NrM2x4Nira6Parser4Type* Nry__rc_t3537 = NrmM2x4Nira8Analyzer13PassTypeCheck_materializeFunc((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, (Nr_res.Nr_memSym), (Nr_res.Nr_matOwner), (Nr_res.Nr_origOwner), Nr_argTypes, ((NrM2x4Nira6Parser4Node*)Nr_ga)->Nr_range);
                 NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-                ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3533;
-                NrM2x4Nira6Parser4Node* Nry__rc_t3534 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+                ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3537;
+                NrM2x4Nira6Parser4Node* Nry__rc_t3538 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
                 NrrrT5xN5found4BoolN9origOwnerOM2x4Nira8Analyzer10SymbolInfoN8matOwnerOM2x4Nira8Analyzer10SymbolInfoN6memSymOM2x4Nira8Analyzer10SymbolInfoN10memberTypeOM2x4Nira6Parser4Type(Nr_res);
                 NrxRelease(Nr_recvType);
                 NrxRelease(Nr_modScope);
@@ -51515,7 +50946,7 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkGenericArgs(NrM
                 NrxRelease(Nr_orig);
                 NrxRelease(Nr_ga);
                 NrxRelease(Nr_scope);
-                return Nry__rc_t3534;
+                return Nry__rc_t3538;
             }
             NrrrT5xN5found4BoolN9origOwnerOM2x4Nira8Analyzer10SymbolInfoN8matOwnerOM2x4Nira8Analyzer10SymbolInfoN6memSymOM2x4Nira8Analyzer10SymbolInfoN10memberTypeOM2x4Nira6Parser4Type(Nr_res);
             NrxRelease(Nr_recvType);
@@ -51525,26 +50956,26 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkGenericArgs(NrM
     NrM2x4Nira8Analyzer10SymbolInfo* Nr_sym = NrmM2x4Nira8Analyzer13PassTypeCheck_resolveCalleeSymbol((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_checkedTarget);
     if ((Nr_sym != NULL)) {
         if ((((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_kind == NrM2x4Nira8Analyzer10SymbolKind_func) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_declNode != NULL)) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_declNode != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_declNode)->type_info, &Nrti_NrM2x4Nira6Parser8FuncDecl)))) {
-            NrM2x4Nira6Parser4Type* Nry__rc_t3535 = NrmM2x4Nira8Analyzer13PassTypeCheck_materializeFunc((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_sym, NULL, NULL, Nr_argTypes, ((NrM2x4Nira6Parser4Node*)Nr_ga)->Nr_range);
+            NrM2x4Nira6Parser4Type* Nry__rc_t3539 = NrmM2x4Nira8Analyzer13PassTypeCheck_materializeFunc((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_sym, NULL, NULL, Nr_argTypes, ((NrM2x4Nira6Parser4Node*)Nr_ga)->Nr_range);
             NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-            ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3535;
-            NrM2x4Nira6Parser4Node* Nry__rc_t3536 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+            ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3539;
+            NrM2x4Nira6Parser4Node* Nry__rc_t3540 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
             NrxRelease(Nr_sym);
             NrrrAM2x4Nira6Parser4Type(Nr_argTypes);
             NrxRelease(Nr_checkedTarget);
             NrxRelease(Nr_orig);
             NrxRelease(Nr_ga);
             NrxRelease(Nr_scope);
-            return Nry__rc_t3536;
+            return Nry__rc_t3540;
         }
         if (((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_kind == NrM2x4Nira8Analyzer10SymbolKind_class) || (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_kind == NrM2x4Nira8Analyzer10SymbolKind_struct))) {
-            NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3537 = NrmM2x4Nira8Analyzer13PassTypeCheck_materializeType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_sym, Nr_argTypes, ((NrM2x4Nira6Parser4Node*)Nr_ga)->Nr_range);
-            NrxRelease(Nry__rc_t3537);
+            NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3541 = NrmM2x4Nira8Analyzer13PassTypeCheck_materializeType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_sym, Nr_argTypes, ((NrM2x4Nira6Parser4Node*)Nr_ga)->Nr_range);
+            NrxRelease(Nry__rc_t3541);
             NrM2x4Nira6Parser4Type* Nr_baseType = ((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_type != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_type)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser8UnitType(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_name)))));
-            NrM2x4Nira6Parser4Type* Nry__rc_t3538 = ((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser11GenericType(Nr_baseType, Nr_argTypes));
+            NrM2x4Nira6Parser4Type* Nry__rc_t3542 = ((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser11GenericType(Nr_baseType, Nr_argTypes));
             NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-            ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3538;
-            NrM2x4Nira6Parser4Node* Nry__rc_t3539 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+            ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3542;
+            NrM2x4Nira6Parser4Node* Nry__rc_t3543 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
             NrxRelease(Nr_baseType);
             NrxRelease(Nr_sym);
             NrrrAM2x4Nira6Parser4Type(Nr_argTypes);
@@ -51552,26 +50983,26 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkGenericArgs(NrM
             NrxRelease(Nr_orig);
             NrxRelease(Nr_ga);
             NrxRelease(Nr_scope);
-            return Nry__rc_t3539;
+            return Nry__rc_t3543;
         }
     }
     if (((((NrM2x4Nira6Parser4Node*)Nr_checkedTarget)->Nr_type != NULL) && (!((((NrM2x4Nira6Parser4Node*)Nr_checkedTarget)->Nr_type != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira6Parser4Node*)Nr_checkedTarget)->Nr_type)->type_info, &Nrti_NrM2x4Nira6Parser11UnknownType)))))) {
-        NrM2x4Nira6Parser4Type* Nry__rc_t3540 = ((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser11GenericType(((NrM2x4Nira6Parser4Node*)Nr_checkedTarget)->Nr_type, Nr_argTypes));
+        NrM2x4Nira6Parser4Type* Nry__rc_t3544 = ((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser11GenericType(((NrM2x4Nira6Parser4Node*)Nr_checkedTarget)->Nr_type, Nr_argTypes));
         NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3540;
+        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3544;
     } else {
-        NrM2x4Nira6Parser4Type* Nry__rc_t3541 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
+        NrM2x4Nira6Parser4Type* Nry__rc_t3545 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
         NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3541;
+        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3545;
     }
-    NrM2x4Nira6Parser4Node* Nry__rc_t3542 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+    NrM2x4Nira6Parser4Node* Nry__rc_t3546 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
     NrxRelease(Nr_sym);
     NrrrAM2x4Nira6Parser4Type(Nr_argTypes);
     NrxRelease(Nr_checkedTarget);
     NrxRelease(Nr_orig);
     NrxRelease(Nr_ga);
     NrxRelease(Nr_scope);
-    return Nry__rc_t3542;
+    return Nry__rc_t3546;
 }
 
 NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira8Analyzer13PassTypeCheck* Nr_self, NrM2x4Nira8Analyzer5Scope* Nr_scope, NrM2x4Nira6Parser4Call* Nr_call, NrM2x4Nira6Parser4Node* Nr_orig, NrM2x4Nira6Parser4Type* Nr_expectedType) {
@@ -51604,15 +51035,15 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
             NrxRelease(Nr_baseSym);
             NrxRelease(Nr_cl);
         }
-        NrM2x4Nira6Parser4Type* Nry__rc_t3543 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeVoid));
+        NrM2x4Nira6Parser4Type* Nry__rc_t3547 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeVoid));
         NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3543;
-        NrM2x4Nira6Parser4Node* Nry__rc_t3544 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3547;
+        NrM2x4Nira6Parser4Node* Nry__rc_t3548 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
         NrxRelease(Nr_expectedType);
         NrxRelease(Nr_orig);
         NrxRelease(Nr_call);
         NrxRelease(Nr_scope);
-        return Nry__rc_t3544;
+        return Nry__rc_t3548;
     }
     if ((((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_callee != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_callee)->type_info, &Nrti_NrM2x4Nira6Parser12MemberAccess))) {
         NrM2x4Nira6Parser12MemberAccess* Nr_ma = ((NrM2x4Nira6Parser12MemberAccess*)NrxRetain(((NrM2x4Nira6Parser12MemberAccess*)(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_callee))));
@@ -51638,15 +51069,15 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
                     NrM2x4Nira6Parser10CreateDecl* Nr_altCr = NrmM2x4Nira8Analyzer13PassTypeCheck_findAltCreateInClass((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, ((NrM2x4Nira6Parser9ClassDecl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym)->Nr_declNode)), ((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member, Nr_scope);
                     if ((Nr_altCr != NULL)) {
                         if ((!((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_inCreateDecl)) {
-                            Nr_String Nry__rc_t3545 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxConstString("base creator '", 14ULL), NrxConstString("", 0ULL), false, false), ((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member, true, false), NrxConstString("' can only be called inside 'create'", 36ULL), true, false);
-                            NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_call)->Nr_range, Nry__rc_t3545);
-                            Nrrr6String(Nry__rc_t3545);
+                            Nr_String Nry__rc_t3549 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxConstString("base creator '", 14ULL), NrxConstString("", 0ULL), false, false), ((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member, true, false), NrxConstString("' can only be called inside 'create'", 36ULL), true, false);
+                            NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_call)->Nr_range, Nry__rc_t3549);
+                            Nrrr6String(Nry__rc_t3549);
                         }
                         NrmM2x4Nira8Analyzer13PassTypeCheck_checkCreateArgs((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_altCr, Nr_call, Nr_baseBindings);
-                        NrM2x4Nira6Parser4Type* Nry__rc_t3546 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeVoid));
+                        NrM2x4Nira6Parser4Type* Nry__rc_t3550 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeVoid));
                         NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-                        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3546;
-                        NrM2x4Nira6Parser4Node* Nry__rc_t3547 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+                        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3550;
+                        NrM2x4Nira6Parser4Node* Nry__rc_t3551 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
                         NrxRelease(Nr_altCr);
                         NrrrH6StringM2x4Nira6Parser4Type(Nr_baseBindings);
                         NrxRelease(Nr_baseSym);
@@ -51656,7 +51087,7 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
                         NrxRelease(Nr_orig);
                         NrxRelease(Nr_call);
                         NrxRelease(Nr_scope);
-                        return Nry__rc_t3547;
+                        return Nry__rc_t3551;
                     }
                     NrxRelease(Nr_altCr);
                     NrrrH6StringM2x4Nira6Parser4Type(Nr_baseBindings);
@@ -51674,10 +51105,10 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
             NrM2x4Nira8Analyzer8ConstVal* Nr_cv = NrmM2x4Nira8Analyzer14ConstEvaluator_eval((NrM2x4Nira8Analyzer14ConstEvaluator*)Nr_ev, ((NrM2x4Nira6Parser4Node*)Nr_call), NrxConstString("", 0ULL));
             if ((((NrM2x4Nira8Analyzer8ConstVal*)Nr_cv)->Nr_kind == NrM2x4Nira8Analyzer12ConstValKind_error)) {
                 NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_call)->Nr_range, ((NrM2x4Nira8Analyzer8ConstVal*)Nr_cv)->Nr_errorMsg);
-                NrM2x4Nira6Parser4Type* Nry__rc_t3548 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
+                NrM2x4Nira6Parser4Type* Nry__rc_t3552 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
                 NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-                ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3548;
-                NrM2x4Nira6Parser4Node* Nry__rc_t3549 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+                ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3552;
+                NrM2x4Nira6Parser4Node* Nry__rc_t3553 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
                 NrxRelease(Nr_cv);
                 NrxRelease(Nr_ev);
                 NrxRelease(Nr_ma);
@@ -51685,11 +51116,11 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
                 NrxRelease(Nr_orig);
                 NrxRelease(Nr_call);
                 NrxRelease(Nr_scope);
-                return Nry__rc_t3549;
+                return Nry__rc_t3553;
             }
             NrM2x4Nira6Parser4Node* Nr_lit = NrmM2x4Nira8Analyzer14ConstEvaluator_toLiteralNode((NrM2x4Nira8Analyzer14ConstEvaluator*)Nr_ev, ((NrM2x4Nira6Parser4Node*)Nr_call)->Nr_range, Nr_cv);
             if ((Nr_lit != NULL)) {
-                NrM2x4Nira6Parser4Node* Nry__rc_t3550 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_lit, Nr_expectedType);
+                NrM2x4Nira6Parser4Node* Nry__rc_t3554 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_lit, Nr_expectedType);
                 NrxRelease(Nr_lit);
                 NrxRelease(Nr_cv);
                 NrxRelease(Nr_ev);
@@ -51698,7 +51129,7 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
                 NrxRelease(Nr_orig);
                 NrxRelease(Nr_call);
                 NrxRelease(Nr_scope);
-                return Nry__rc_t3550;
+                return Nry__rc_t3554;
             }
             NrxRelease(Nr_lit);
             NrxRelease(Nr_cv);
@@ -51711,37 +51142,37 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
         if (((((NrM2x4Nira6Parser11GenericArgs*)Nr_ga)->Nr_target != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira6Parser11GenericArgs*)Nr_ga)->Nr_target)->type_info, &Nrti_NrM2x4Nira6Parser2ID)) && NrxStringEq(((NrM2x4Nira6Parser2ID*)(((NrM2x4Nira6Parser2ID*)(((NrM2x4Nira6Parser11GenericArgs*)Nr_ga)->Nr_target))))->Nr_symbol, NrxConstString("MirrorType", 10ULL)))) {
             if ((NrAM2x4Nira6Parser11TypeLiteral_count(((NrM2x4Nira6Parser11GenericArgs*)Nr_ga)->Nr_args) != 1LL)) {
                 NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_call)->Nr_range, NrxConstString("MirrorType expects 1 type argument", 34ULL));
-                NrM2x4Nira6Parser4Type* Nry__rc_t3551 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
+                NrM2x4Nira6Parser4Type* Nry__rc_t3555 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
                 NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-                ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3551;
-                NrM2x4Nira6Parser4Node* Nry__rc_t3552 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+                ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3555;
+                NrM2x4Nira6Parser4Node* Nry__rc_t3556 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
                 NrxRelease(Nr_ga);
                 NrxRelease(Nr_expectedType);
                 NrxRelease(Nr_orig);
                 NrxRelease(Nr_call);
                 NrxRelease(Nr_scope);
-                return Nry__rc_t3552;
+                return Nry__rc_t3556;
             }
             if ((NrAM2x4Nira6Parser4Node_count(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args) != 0LL)) {
                 NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_call)->Nr_range, NrxConstString("MirrorType<T>() takes no runtime arguments", 42ULL));
             }
             NrM2x4Nira6Parser4Type* Nr_ct = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)NrAM2x4Nira6Parser11TypeLiteral_get(((NrM2x4Nira6Parser11GenericArgs*)Nr_ga)->Nr_args, 0LL))->Nr_type, Nr_scope);
-            NrM2x4Nira6Parser4Type* Nry__rc_t3553 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_ct));
+            NrM2x4Nira6Parser4Type* Nry__rc_t3557 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_ct));
             NrxRelease(((NrM2x4Nira6Parser4Node*)(*NrAM2x4Nira6Parser11TypeLiteral_mut(NrAM2x4Nira6Parser11TypeLiteral_uniq(&(((NrM2x4Nira6Parser11GenericArgs*)Nr_ga)->Nr_args)), 0LL)))->Nr_type);
-            ((NrM2x4Nira6Parser4Node*)(*NrAM2x4Nira6Parser11TypeLiteral_mut(NrAM2x4Nira6Parser11TypeLiteral_uniq(&(((NrM2x4Nira6Parser11GenericArgs*)Nr_ga)->Nr_args)), 0LL)))->Nr_type = Nry__rc_t3553;
+            ((NrM2x4Nira6Parser4Node*)(*NrAM2x4Nira6Parser11TypeLiteral_mut(NrAM2x4Nira6Parser11TypeLiteral_uniq(&(((NrM2x4Nira6Parser11GenericArgs*)Nr_ga)->Nr_args)), 0LL)))->Nr_type = Nry__rc_t3557;
             NrmM2x4Nira8Analyzer13PassTypeCheck_ensureMaterializedType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_ct, ((NrM2x4Nira6Parser4Node*)NrAM2x4Nira6Parser11TypeLiteral_get(((NrM2x4Nira6Parser11GenericArgs*)Nr_ga)->Nr_args, 0LL))->Nr_range);
             ((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_usesReflection = 1;
-            NrM2x4Nira6Parser4Type* Nry__rc_t3554 = ((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser8UnitType(NrxConstString("MirrorTypeInfo", 14ULL)));
+            NrM2x4Nira6Parser4Type* Nry__rc_t3558 = ((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser8UnitType(NrxConstString("MirrorTypeInfo", 14ULL)));
             NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-            ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3554;
-            NrM2x4Nira6Parser4Node* Nry__rc_t3555 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+            ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3558;
+            NrM2x4Nira6Parser4Node* Nry__rc_t3559 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
             NrxRelease(Nr_ct);
             NrxRelease(Nr_ga);
             NrxRelease(Nr_expectedType);
             NrxRelease(Nr_orig);
             NrxRelease(Nr_call);
             NrxRelease(Nr_scope);
-            return Nry__rc_t3555;
+            return Nry__rc_t3559;
         }
         NrxRelease(Nr_ga);
     }
@@ -51762,15 +51193,15 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
             NrAM2x4Nira6Parser4Node_set(NrAM2x4Nira6Parser4Node_uniq(&(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args)), Nr_i, NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, NrAM2x4Nira6Parser4Node_get(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args, Nr_i), NULL));
             Nr_i = (Nr_i + 1LL);
         }
-        NrM2x4Nira6Parser4Type* Nry__rc_t3556 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeVoid));
+        NrM2x4Nira6Parser4Type* Nry__rc_t3560 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeVoid));
         NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3556;
-        NrM2x4Nira6Parser4Node* Nry__rc_t3557 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3560;
+        NrM2x4Nira6Parser4Node* Nry__rc_t3561 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
         NrxRelease(Nr_expectedType);
         NrxRelease(Nr_orig);
         NrxRelease(Nr_call);
         NrxRelease(Nr_scope);
-        return Nry__rc_t3557;
+        return Nry__rc_t3561;
     }
     if ((((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_callee != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_callee)->type_info, &Nrti_NrM2x4Nira6Parser12MemberAccess))) {
         NrM2x4Nira6Parser12MemberAccess* Nr_ma = ((NrM2x4Nira6Parser12MemberAccess*)NrxRetain(((NrM2x4Nira6Parser12MemberAccess*)(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_callee))));
@@ -51796,15 +51227,15 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
                     NrM2x4Nira6Parser10CreateDecl* Nr_altCr = NrmM2x4Nira8Analyzer13PassTypeCheck_findAltCreateInClass((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, ((NrM2x4Nira6Parser9ClassDecl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym)->Nr_declNode)), ((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member, Nr_scope);
                     if ((Nr_altCr != NULL)) {
                         if ((!((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_inCreateDecl)) {
-                            Nr_String Nry__rc_t3558 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxConstString("base creator '", 14ULL), NrxConstString("", 0ULL), false, false), ((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member, true, false), NrxConstString("' can only be called inside 'create'", 36ULL), true, false);
-                            NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_call)->Nr_range, Nry__rc_t3558);
-                            Nrrr6String(Nry__rc_t3558);
+                            Nr_String Nry__rc_t3562 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxConstString("base creator '", 14ULL), NrxConstString("", 0ULL), false, false), ((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member, true, false), NrxConstString("' can only be called inside 'create'", 36ULL), true, false);
+                            NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_call)->Nr_range, Nry__rc_t3562);
+                            Nrrr6String(Nry__rc_t3562);
                         }
                         NrmM2x4Nira8Analyzer13PassTypeCheck_checkCreateArgs((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_altCr, Nr_call, Nr_baseBindings);
-                        NrM2x4Nira6Parser4Type* Nry__rc_t3559 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeVoid));
+                        NrM2x4Nira6Parser4Type* Nry__rc_t3563 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeVoid));
                         NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-                        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3559;
-                        NrM2x4Nira6Parser4Node* Nry__rc_t3560 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+                        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3563;
+                        NrM2x4Nira6Parser4Node* Nry__rc_t3564 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
                         NrxRelease(Nr_altCr);
                         NrrrH6StringM2x4Nira6Parser4Type(Nr_baseBindings);
                         NrxRelease(Nr_baseSym);
@@ -51814,7 +51245,7 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
                         NrxRelease(Nr_orig);
                         NrxRelease(Nr_call);
                         NrxRelease(Nr_scope);
-                        return Nry__rc_t3560;
+                        return Nry__rc_t3564;
                     }
                     NrxRelease(Nr_altCr);
                     NrrrH6StringM2x4Nira6Parser4Type(Nr_baseBindings);
@@ -51836,34 +51267,34 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
             if ((NrAM2x4Nira6Parser4Node_count(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args) == 1LL)) {
                 NrM2x4Nira6Parser4Type* Nr_a0Type = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser4Node*)NrAM2x4Nira6Parser4Node_get(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args, 0LL))->Nr_type));
                 if ((Nr_a0Type != NULL)) {
-                    NrM2x4Nira6Parser8UnitType* Nry__rc_t3561 = NrnM2x4Nira6Parser8UnitType(NrxConstString("C", 1ULL));
-                    NrM2x4Nira6Parser10MemberType* Nry__rc_t3562 = NrnM2x4Nira6Parser10MemberType(((NrM2x4Nira6Parser4Type*)Nry__rc_t3561), NrxConstString("Pointer", 7ULL));
-                    NrAM2x4Nira6Parser4Type Nry__rc_t3563 = NryMkarr_NryTmp831(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_a0Type)));
-                    NrM2x4Nira6Parser4Type* Nry__rc_t3564 = ((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser11GenericType(((NrM2x4Nira6Parser4Type*)Nry__rc_t3562), Nry__rc_t3563));
+                    NrM2x4Nira6Parser8UnitType* Nry__rc_t3565 = NrnM2x4Nira6Parser8UnitType(NrxConstString("C", 1ULL));
+                    NrM2x4Nira6Parser10MemberType* Nry__rc_t3566 = NrnM2x4Nira6Parser10MemberType(((NrM2x4Nira6Parser4Type*)Nry__rc_t3565), NrxConstString("Pointer", 7ULL));
+                    NrAM2x4Nira6Parser4Type Nry__rc_t3567 = NryMkarr_NryTmp831(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_a0Type)));
+                    NrM2x4Nira6Parser4Type* Nry__rc_t3568 = ((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser11GenericType(((NrM2x4Nira6Parser4Type*)Nry__rc_t3566), Nry__rc_t3567));
                     NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-                    ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3564;
-                    NrrrAM2x4Nira6Parser4Type(Nry__rc_t3563);
-                    NrxRelease(Nry__rc_t3562);
-                    NrxRelease(Nry__rc_t3561);
+                    ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3568;
+                    NrrrAM2x4Nira6Parser4Type(Nry__rc_t3567);
+                    NrxRelease(Nry__rc_t3566);
+                    NrxRelease(Nry__rc_t3565);
                 } else {
-                    NrM2x4Nira6Parser4Type* Nry__rc_t3565 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
+                    NrM2x4Nira6Parser4Type* Nry__rc_t3569 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
                     NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-                    ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3565;
+                    ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3569;
                 }
                 NrxRelease(Nr_a0Type);
             } else {
                 NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_call)->Nr_range, NrxConstString("C.addressOf expects 1 argument", 30ULL));
-                NrM2x4Nira6Parser4Type* Nry__rc_t3566 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
+                NrM2x4Nira6Parser4Type* Nry__rc_t3570 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
                 NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-                ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3566;
+                ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3570;
             }
-            NrM2x4Nira6Parser4Node* Nry__rc_t3567 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+            NrM2x4Nira6Parser4Node* Nry__rc_t3571 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
             NrxRelease(Nr_ma);
             NrxRelease(Nr_expectedType);
             NrxRelease(Nr_orig);
             NrxRelease(Nr_call);
             NrxRelease(Nr_scope);
-            return Nry__rc_t3567;
+            return Nry__rc_t3571;
         }
         NrxRelease(Nr_ma);
     }
@@ -51879,23 +51310,23 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
                         NrmM2x4Nira8Analyzer13PassTypeCheck_reportTypeMismatch((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, ((NrM2x4Nira6Parser4Node*)NrAM2x4Nira6Parser4Node_get(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args, 0LL))->Nr_range, ((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeByte, ((NrM2x4Nira6Parser4Node*)NrAM2x4Nira6Parser4Node_get(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args, 0LL))->Nr_type);
                     }
                 }
-                NrM2x4Nira6Parser4Type* Nry__rc_t3568 = ((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser9ErrorType(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeString));
+                NrM2x4Nira6Parser4Type* Nry__rc_t3572 = ((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser9ErrorType(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeString));
                 NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-                ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3568;
-                NrM2x4Nira6Parser4Node* Nry__rc_t3569 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+                ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3572;
+                NrM2x4Nira6Parser4Node* Nry__rc_t3573 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
                 NrxRelease(Nr_ma);
                 NrxRelease(Nr_expectedType);
                 NrxRelease(Nr_orig);
                 NrxRelease(Nr_call);
                 NrxRelease(Nr_scope);
-                return Nry__rc_t3569;
+                return Nry__rc_t3573;
             }
             if (NrxStringEq(((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member, NrxConstString("fromBytes", 9ULL))) {
-                NrM2x4Nira6Parser8UnitType* Nry__rc_t3570 = NrnM2x4Nira6Parser8UnitType(NrxConstString("Array", 5ULL));
-                NrAM2x4Nira6Parser4Type Nry__rc_t3571 = NryMkarr_NryTmp832(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeByte)));
-                NrM2x4Nira6Parser11GenericType* Nr_byteArrT = NrnM2x4Nira6Parser11GenericType(((NrM2x4Nira6Parser4Type*)Nry__rc_t3570), Nry__rc_t3571);
-                NrrrAM2x4Nira6Parser4Type(Nry__rc_t3571);
-                NrxRelease(Nry__rc_t3570);
+                NrM2x4Nira6Parser8UnitType* Nry__rc_t3574 = NrnM2x4Nira6Parser8UnitType(NrxConstString("Array", 5ULL));
+                NrAM2x4Nira6Parser4Type Nry__rc_t3575 = NryMkarr_NryTmp832(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeByte)));
+                NrM2x4Nira6Parser11GenericType* Nr_byteArrT = NrnM2x4Nira6Parser11GenericType(((NrM2x4Nira6Parser4Type*)Nry__rc_t3574), Nry__rc_t3575);
+                NrrrAM2x4Nira6Parser4Type(Nry__rc_t3575);
+                NrxRelease(Nry__rc_t3574);
                 if ((NrAM2x4Nira6Parser4Node_count(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args) != 1LL)) {
                     NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_call)->Nr_range, NrxConstString("String.fromBytes expects 1 [Byte] argument", 42ULL));
                 } else {
@@ -51904,33 +51335,7 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
                         NrmM2x4Nira8Analyzer13PassTypeCheck_reportTypeMismatch((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, ((NrM2x4Nira6Parser4Node*)NrAM2x4Nira6Parser4Node_get(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args, 0LL))->Nr_range, ((NrM2x4Nira6Parser4Type*)Nr_byteArrT), ((NrM2x4Nira6Parser4Node*)NrAM2x4Nira6Parser4Node_get(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args, 0LL))->Nr_type);
                     }
                 }
-                NrM2x4Nira6Parser4Type* Nry__rc_t3572 = ((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser9ErrorType(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeString));
-                NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-                ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3572;
-                NrM2x4Nira6Parser4Node* Nry__rc_t3573 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
-                NrxRelease(Nr_byteArrT);
-                NrxRelease(Nr_ma);
-                NrxRelease(Nr_expectedType);
-                NrxRelease(Nr_orig);
-                NrxRelease(Nr_call);
-                NrxRelease(Nr_scope);
-                return Nry__rc_t3573;
-            }
-            if (NrxStringEq(((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member, NrxConstString("toBytes", 7ULL))) {
-                NrM2x4Nira6Parser8UnitType* Nry__rc_t3574 = NrnM2x4Nira6Parser8UnitType(NrxConstString("Array", 5ULL));
-                NrAM2x4Nira6Parser4Type Nry__rc_t3575 = NryMkarr_NryTmp833(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeByte)));
-                NrM2x4Nira6Parser11GenericType* Nr_byteArrT = NrnM2x4Nira6Parser11GenericType(((NrM2x4Nira6Parser4Type*)Nry__rc_t3574), Nry__rc_t3575);
-                NrrrAM2x4Nira6Parser4Type(Nry__rc_t3575);
-                NrxRelease(Nry__rc_t3574);
-                if ((NrAM2x4Nira6Parser4Node_count(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args) != 1LL)) {
-                    NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_call)->Nr_range, NrxConstString("String.toBytes expects 1 String argument", 40ULL));
-                } else {
-                    NrAM2x4Nira6Parser4Node_set(NrAM2x4Nira6Parser4Node_uniq(&(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args)), 0LL, NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, NrAM2x4Nira6Parser4Node_get(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args, 0LL), ((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeString));
-                    if ((!NrmM2x4Nira8Analyzer15AnalyzerContext_isAssignable((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeString, ((NrM2x4Nira6Parser4Node*)NrAM2x4Nira6Parser4Node_get(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args, 0LL))->Nr_type, NrAM2x4Nira6Parser4Node_get(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args, 0LL)))) {
-                        NrmM2x4Nira8Analyzer13PassTypeCheck_reportTypeMismatch((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, ((NrM2x4Nira6Parser4Node*)NrAM2x4Nira6Parser4Node_get(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args, 0LL))->Nr_range, ((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeString, ((NrM2x4Nira6Parser4Node*)NrAM2x4Nira6Parser4Node_get(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args, 0LL))->Nr_type);
-                    }
-                }
-                NrM2x4Nira6Parser4Type* Nry__rc_t3576 = ((NrM2x4Nira6Parser4Type*)((NrM2x4Nira6Parser11GenericType*)NrxRetain(Nr_byteArrT)));
+                NrM2x4Nira6Parser4Type* Nry__rc_t3576 = ((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser9ErrorType(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeString));
                 NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
                 ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3576;
                 NrM2x4Nira6Parser4Node* Nry__rc_t3577 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
@@ -51941,6 +51346,32 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
                 NrxRelease(Nr_call);
                 NrxRelease(Nr_scope);
                 return Nry__rc_t3577;
+            }
+            if (NrxStringEq(((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member, NrxConstString("toBytes", 7ULL))) {
+                NrM2x4Nira6Parser8UnitType* Nry__rc_t3578 = NrnM2x4Nira6Parser8UnitType(NrxConstString("Array", 5ULL));
+                NrAM2x4Nira6Parser4Type Nry__rc_t3579 = NryMkarr_NryTmp833(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeByte)));
+                NrM2x4Nira6Parser11GenericType* Nr_byteArrT = NrnM2x4Nira6Parser11GenericType(((NrM2x4Nira6Parser4Type*)Nry__rc_t3578), Nry__rc_t3579);
+                NrrrAM2x4Nira6Parser4Type(Nry__rc_t3579);
+                NrxRelease(Nry__rc_t3578);
+                if ((NrAM2x4Nira6Parser4Node_count(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args) != 1LL)) {
+                    NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_call)->Nr_range, NrxConstString("String.toBytes expects 1 String argument", 40ULL));
+                } else {
+                    NrAM2x4Nira6Parser4Node_set(NrAM2x4Nira6Parser4Node_uniq(&(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args)), 0LL, NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, NrAM2x4Nira6Parser4Node_get(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args, 0LL), ((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeString));
+                    if ((!NrmM2x4Nira8Analyzer15AnalyzerContext_isAssignable((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeString, ((NrM2x4Nira6Parser4Node*)NrAM2x4Nira6Parser4Node_get(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args, 0LL))->Nr_type, NrAM2x4Nira6Parser4Node_get(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args, 0LL)))) {
+                        NrmM2x4Nira8Analyzer13PassTypeCheck_reportTypeMismatch((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, ((NrM2x4Nira6Parser4Node*)NrAM2x4Nira6Parser4Node_get(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args, 0LL))->Nr_range, ((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeString, ((NrM2x4Nira6Parser4Node*)NrAM2x4Nira6Parser4Node_get(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args, 0LL))->Nr_type);
+                    }
+                }
+                NrM2x4Nira6Parser4Type* Nry__rc_t3580 = ((NrM2x4Nira6Parser4Type*)((NrM2x4Nira6Parser11GenericType*)NrxRetain(Nr_byteArrT)));
+                NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
+                ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3580;
+                NrM2x4Nira6Parser4Node* Nry__rc_t3581 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+                NrxRelease(Nr_byteArrT);
+                NrxRelease(Nr_ma);
+                NrxRelease(Nr_expectedType);
+                NrxRelease(Nr_orig);
+                NrxRelease(Nr_call);
+                NrxRelease(Nr_scope);
+                return Nry__rc_t3581;
             }
         }
         if (((((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_target != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_target)->type_info, &Nrti_NrM2x4Nira6Parser2ID)) && NrxStringEq(((NrM2x4Nira6Parser2ID*)((NrM2x4Nira6Parser2ID*)(((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_target)))->Nr_symbol, NrxConstString("Thread", 6ULL)))) {
@@ -51953,31 +51384,31 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
                         NrmM2x4Nira8Analyzer13PassTypeCheck_reportTypeMismatch((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, ((NrM2x4Nira6Parser4Node*)NrAM2x4Nira6Parser4Node_get(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args, 0LL))->Nr_range, ((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeInt, ((NrM2x4Nira6Parser4Node*)NrAM2x4Nira6Parser4Node_get(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args, 0LL))->Nr_type);
                     }
                 }
-                NrM2x4Nira6Parser4Type* Nry__rc_t3578 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeVoid));
+                NrM2x4Nira6Parser4Type* Nry__rc_t3582 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeVoid));
                 NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-                ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3578;
-                NrM2x4Nira6Parser4Node* Nry__rc_t3579 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+                ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3582;
+                NrM2x4Nira6Parser4Node* Nry__rc_t3583 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
                 NrxRelease(Nr_ma);
                 NrxRelease(Nr_expectedType);
                 NrxRelease(Nr_orig);
                 NrxRelease(Nr_call);
                 NrxRelease(Nr_scope);
-                return Nry__rc_t3579;
+                return Nry__rc_t3583;
             }
             if (NrxStringEq(((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member, NrxConstString("yield", 5ULL))) {
                 if ((NrAM2x4Nira6Parser4Node_count(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args) != 0LL)) {
                     NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_call)->Nr_range, NrxConstString("Thread.yield expects 0 arguments", 32ULL));
                 }
-                NrM2x4Nira6Parser4Type* Nry__rc_t3580 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeVoid));
+                NrM2x4Nira6Parser4Type* Nry__rc_t3584 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeVoid));
                 NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-                ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3580;
-                NrM2x4Nira6Parser4Node* Nry__rc_t3581 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+                ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3584;
+                NrM2x4Nira6Parser4Node* Nry__rc_t3585 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
                 NrxRelease(Nr_ma);
                 NrxRelease(Nr_expectedType);
                 NrxRelease(Nr_orig);
                 NrxRelease(Nr_call);
                 NrxRelease(Nr_scope);
-                return Nry__rc_t3581;
+                return Nry__rc_t3585;
             }
         }
         Nr_Bool Nr_isTaskTarget = ((((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_target != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_target)->type_info, &Nrti_NrM2x4Nira6Parser2ID)) && NrxStringEq(((NrM2x4Nira6Parser2ID*)((NrM2x4Nira6Parser2ID*)(((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_target)))->Nr_symbol, NrxConstString("Task", 4ULL)));
@@ -51986,8 +51417,8 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
             NrM2x4Nira6Parser11GenericArgs* Nr_gaT = ((NrM2x4Nira6Parser11GenericArgs*)NrxRetain(((NrM2x4Nira6Parser11GenericArgs*)(((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_target))));
             if (((((NrM2x4Nira6Parser11GenericArgs*)Nr_gaT)->Nr_target != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira6Parser11GenericArgs*)Nr_gaT)->Nr_target)->type_info, &Nrti_NrM2x4Nira6Parser2ID)) && NrxStringEq(((NrM2x4Nira6Parser2ID*)((NrM2x4Nira6Parser2ID*)(((NrM2x4Nira6Parser11GenericArgs*)Nr_gaT)->Nr_target)))->Nr_symbol, NrxConstString("Task", 4ULL)))) {
                 Nr_isTaskTarget = 1;
-                NrAM2x4Nira6Parser11TypeLiteral Nry__rc_t3582 = NrraAM2x4Nira6Parser11TypeLiteral(((NrM2x4Nira6Parser11GenericArgs*)Nr_gaT)->Nr_args);
-                NrAM2x4Nira6Parser11TypeLiteral NryTmp834 = Nry__rc_t3582;
+                NrAM2x4Nira6Parser11TypeLiteral Nry__rc_t3586 = NrraAM2x4Nira6Parser11TypeLiteral(((NrM2x4Nira6Parser11GenericArgs*)Nr_gaT)->Nr_args);
+                NrAM2x4Nira6Parser11TypeLiteral NryTmp834 = Nry__rc_t3586;
                 Nr_Int NryTmp835 = NrAM2x4Nira6Parser11TypeLiteral_count(NryTmp834);
                 for (Nr_Int NryTmp836 = 0; NryTmp836 < NryTmp835; NryTmp836++) {
                     NrM2x4Nira6Parser11TypeLiteral* Nr_al = ((NrM2x4Nira6Parser11TypeLiteral*)NrxRetain(NryTmp834.heap->items[NryTmp836]));
@@ -51998,7 +51429,7 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
                     NrxRelease(Nr_ct);
                     NrxRelease(Nr_al);
                 }
-                NrrrAM2x4Nira6Parser11TypeLiteral(Nry__rc_t3582);
+                NrrrAM2x4Nira6Parser11TypeLiteral(Nry__rc_t3586);
             }
             NrxRelease(Nr_gaT);
         }
@@ -52012,43 +51443,43 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
                         NrmM2x4Nira8Analyzer13PassTypeCheck_reportTypeMismatch((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, ((NrM2x4Nira6Parser4Node*)NrAM2x4Nira6Parser4Node_get(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args, 0LL))->Nr_range, ((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeInt, ((NrM2x4Nira6Parser4Node*)NrAM2x4Nira6Parser4Node_get(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args, 0LL))->Nr_type);
                     }
                 }
-                NrM2x4Nira6Parser4Type* Nry__rc_t3583 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeVoid));
+                NrM2x4Nira6Parser4Type* Nry__rc_t3587 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeVoid));
                 NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-                ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3583;
-                NrM2x4Nira6Parser4Node* Nry__rc_t3584 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+                ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3587;
+                NrM2x4Nira6Parser4Node* Nry__rc_t3588 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
                 NrrrAM2x4Nira6Parser4Type(Nr_taskTargetArgs);
                 NrxRelease(Nr_ma);
                 NrxRelease(Nr_expectedType);
                 NrxRelease(Nr_orig);
                 NrxRelease(Nr_call);
                 NrxRelease(Nr_scope);
-                return Nry__rc_t3584;
+                return Nry__rc_t3588;
             }
             if (NrxStringEq(((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member, NrxConstString("detach", 6ULL))) {
                 if ((NrAM2x4Nira6Parser4Node_count(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args) != 1LL)) {
                     NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_call)->Nr_range, NrxConstString("Task.detach expects 1 closure argument", 38ULL));
-                    NrM2x4Nira6Parser4Type* Nry__rc_t3585 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
+                    NrM2x4Nira6Parser4Type* Nry__rc_t3589 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
                     NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-                    ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3585;
-                    NrM2x4Nira6Parser4Node* Nry__rc_t3586 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+                    ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3589;
+                    NrM2x4Nira6Parser4Node* Nry__rc_t3590 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
                     NrrrAM2x4Nira6Parser4Type(Nr_taskTargetArgs);
                     NrxRelease(Nr_ma);
                     NrxRelease(Nr_expectedType);
                     NrxRelease(Nr_orig);
                     NrxRelease(Nr_call);
                     NrxRelease(Nr_scope);
-                    return Nry__rc_t3586;
+                    return Nry__rc_t3590;
                 }
                 NrM2x4Nira6Parser4Type* Nr_expInner = ((NrAM2x4Nira6Parser4Type_count(Nr_taskTargetArgs) == 1LL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(NrAM2x4Nira6Parser4Type_get(Nr_taskTargetArgs, 0LL))))) : ((NrM2x4Nira6Parser4Type*)(NULL)));
-                NrM2x4Nira6Parser11ClosureType* Nry__rc_t3588 = {0};
+                NrM2x4Nira6Parser11ClosureType* Nry__rc_t3592 = {0};
                 if ((Nr_expInner != NULL)) {
-                    NrAM2x4Nira6Parser4Type Nry__rc_t3587 = ((NrAM2x4Nira6Parser4Type){ .heap = NULL });
-                    Nry__rc_t3588 = NrnM2x4Nira6Parser11ClosureType(Nry__rc_t3587, Nr_expInner);
-                    NrrrAM2x4Nira6Parser4Type(Nry__rc_t3587);
+                    NrAM2x4Nira6Parser4Type Nry__rc_t3591 = ((NrAM2x4Nira6Parser4Type){ .heap = NULL });
+                    Nry__rc_t3592 = NrnM2x4Nira6Parser11ClosureType(Nry__rc_t3591, Nr_expInner);
+                    NrrrAM2x4Nira6Parser4Type(Nry__rc_t3591);
                 } else {
-                    Nry__rc_t3588 = NULL;
+                    Nry__rc_t3592 = NULL;
                 }
-                NrM2x4Nira6Parser4Type* Nr_expFn = ((NrM2x4Nira6Parser4Type*)Nry__rc_t3588);
+                NrM2x4Nira6Parser4Type* Nr_expFn = ((NrM2x4Nira6Parser4Type*)Nry__rc_t3592);
                 NrAM2x4Nira6Parser4Node_set(NrAM2x4Nira6Parser4Node_uniq(&(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args)), 0LL, NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, NrAM2x4Nira6Parser4Node_get(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args, 0LL), Nr_expFn));
                 NrM2x4Nira6Parser4Type* Nr_argT = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)NrAM2x4Nira6Parser4Node_get(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args, 0LL))->Nr_type, Nr_scope);
                 if (((Nr_argT != NULL && NrxIsSubclass(((NrxObject*)Nr_argT)->type_info, &Nrti_NrM2x4Nira6Parser11ClosureType)) && (NrAM2x4Nira6Parser4Type_count(((NrM2x4Nira6Parser11ClosureType*)(((NrM2x4Nira6Parser11ClosureType*)(Nr_argT))))->Nr_params) == 0LL))) {
@@ -52056,22 +51487,22 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
                     NrM2x4Nira6Parser4Type* Nr_finalInner = ((Nr_expInner != NULL) ? ((NrM2x4Nira6Parser4Type*)((((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_expInner))))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_retT)))));
                     Nr_Bool Nr_isVoidIn = ((Nr_finalInner != NULL && NrxIsSubclass(((NrxObject*)Nr_finalInner)->type_info, &Nrti_NrM2x4Nira6Parser8UnitType)) && NrxStringEq(((NrM2x4Nira6Parser8UnitType*)((NrM2x4Nira6Parser8UnitType*)(Nr_finalInner)))->Nr_symbol, NrxConstString("Void", 4ULL)));
                     NrM2x4Nira6Parser4Type* Nr_matIn = (Nr_isVoidIn ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeBool)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_finalInner)))));
-                    NrM2x4Nira6Parser8UnitType* Nry__rc_t3589 = NrnM2x4Nira6Parser8UnitType(NrxConstString("Task", 4ULL));
-                    NrAM2x4Nira6Parser4Type Nry__rc_t3590 = NryMkarr_NryTmp837(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_finalInner)));
-                    NrM2x4Nira6Parser11GenericType* Nr_resTask = NrnM2x4Nira6Parser11GenericType(((NrM2x4Nira6Parser4Type*)Nry__rc_t3589), Nry__rc_t3590);
-                    NrrrAM2x4Nira6Parser4Type(Nry__rc_t3590);
-                    NrxRelease(Nry__rc_t3589);
-                    NrM2x4Nira6Parser8UnitType* Nry__rc_t3591 = NrnM2x4Nira6Parser8UnitType(NrxConstString("Task", 4ULL));
-                    NrAM2x4Nira6Parser4Type Nry__rc_t3592 = NryMkarr_NryTmp838(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_matIn)));
-                    NrM2x4Nira6Parser11GenericType* Nry__rc_t3593 = NrnM2x4Nira6Parser11GenericType(((NrM2x4Nira6Parser4Type*)Nry__rc_t3591), Nry__rc_t3592);
-                    NrmM2x4Nira8Analyzer13PassTypeCheck_ensureMaterializedType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser4Type*)Nry__rc_t3593), ((NrM2x4Nira6Parser4Node*)Nr_call)->Nr_range);
+                    NrM2x4Nira6Parser8UnitType* Nry__rc_t3593 = NrnM2x4Nira6Parser8UnitType(NrxConstString("Task", 4ULL));
+                    NrAM2x4Nira6Parser4Type Nry__rc_t3594 = NryMkarr_NryTmp837(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_finalInner)));
+                    NrM2x4Nira6Parser11GenericType* Nr_resTask = NrnM2x4Nira6Parser11GenericType(((NrM2x4Nira6Parser4Type*)Nry__rc_t3593), Nry__rc_t3594);
+                    NrrrAM2x4Nira6Parser4Type(Nry__rc_t3594);
                     NrxRelease(Nry__rc_t3593);
-                    NrrrAM2x4Nira6Parser4Type(Nry__rc_t3592);
-                    NrxRelease(Nry__rc_t3591);
-                    NrM2x4Nira6Parser4Type* Nry__rc_t3594 = ((NrM2x4Nira6Parser4Type*)((NrM2x4Nira6Parser11GenericType*)NrxRetain(Nr_resTask)));
+                    NrM2x4Nira6Parser8UnitType* Nry__rc_t3595 = NrnM2x4Nira6Parser8UnitType(NrxConstString("Task", 4ULL));
+                    NrAM2x4Nira6Parser4Type Nry__rc_t3596 = NryMkarr_NryTmp838(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_matIn)));
+                    NrM2x4Nira6Parser11GenericType* Nry__rc_t3597 = NrnM2x4Nira6Parser11GenericType(((NrM2x4Nira6Parser4Type*)Nry__rc_t3595), Nry__rc_t3596);
+                    NrmM2x4Nira8Analyzer13PassTypeCheck_ensureMaterializedType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser4Type*)Nry__rc_t3597), ((NrM2x4Nira6Parser4Node*)Nr_call)->Nr_range);
+                    NrxRelease(Nry__rc_t3597);
+                    NrrrAM2x4Nira6Parser4Type(Nry__rc_t3596);
+                    NrxRelease(Nry__rc_t3595);
+                    NrM2x4Nira6Parser4Type* Nry__rc_t3598 = ((NrM2x4Nira6Parser4Type*)((NrM2x4Nira6Parser11GenericType*)NrxRetain(Nr_resTask)));
                     NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-                    ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3594;
-                    NrM2x4Nira6Parser4Node* Nry__rc_t3595 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+                    ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3598;
+                    NrM2x4Nira6Parser4Node* Nry__rc_t3599 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
                     NrxRelease(Nr_resTask);
                     NrxRelease(Nr_matIn);
                     NrxRelease(Nr_finalInner);
@@ -52085,13 +51516,13 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
                     NrxRelease(Nr_orig);
                     NrxRelease(Nr_call);
                     NrxRelease(Nr_scope);
-                    return Nry__rc_t3595;
+                    return Nry__rc_t3599;
                 } else {
                     NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)NrAM2x4Nira6Parser4Node_get(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args, 0LL))->Nr_range, NrxConstString("Task.detach argument must be a zero-parameter function", 54ULL));
-                    NrM2x4Nira6Parser4Type* Nry__rc_t3596 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
+                    NrM2x4Nira6Parser4Type* Nry__rc_t3600 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
                     NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-                    ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3596;
-                    NrM2x4Nira6Parser4Node* Nry__rc_t3597 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+                    ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3600;
+                    NrM2x4Nira6Parser4Node* Nry__rc_t3601 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
                     NrxRelease(Nr_argT);
                     NrxRelease(Nr_expFn);
                     NrxRelease(Nr_expInner);
@@ -52101,7 +51532,7 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
                     NrxRelease(Nr_orig);
                     NrxRelease(Nr_call);
                     NrxRelease(Nr_scope);
-                    return Nry__rc_t3597;
+                    return Nry__rc_t3601;
                 }
                 NrxRelease(Nr_argT);
                 NrxRelease(Nr_expFn);
@@ -52109,20 +51540,20 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
             }
             if ((NrxStringEq(((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member, NrxConstString("race", 4ULL)) || NrxStringEq(((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member, NrxConstString("all", 3ULL)))) {
                 if ((NrAM2x4Nira6Parser4Node_count(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args) != 1LL)) {
-                    Nr_String Nry__rc_t3598 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxConstString("Task.", 5ULL), NrxConstString("", 0ULL), false, false), ((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member, true, false), NrxConstString(" expects 1 array of Task argument", 33ULL), true, false);
-                    NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_call)->Nr_range, Nry__rc_t3598);
-                    Nrrr6String(Nry__rc_t3598);
-                    NrM2x4Nira6Parser4Type* Nry__rc_t3599 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
+                    Nr_String Nry__rc_t3602 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxConstString("Task.", 5ULL), NrxConstString("", 0ULL), false, false), ((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member, true, false), NrxConstString(" expects 1 array of Task argument", 33ULL), true, false);
+                    NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_call)->Nr_range, Nry__rc_t3602);
+                    Nrrr6String(Nry__rc_t3602);
+                    NrM2x4Nira6Parser4Type* Nry__rc_t3603 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
                     NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-                    ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3599;
-                    NrM2x4Nira6Parser4Node* Nry__rc_t3600 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+                    ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3603;
+                    NrM2x4Nira6Parser4Node* Nry__rc_t3604 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
                     NrrrAM2x4Nira6Parser4Type(Nr_taskTargetArgs);
                     NrxRelease(Nr_ma);
                     NrxRelease(Nr_expectedType);
                     NrxRelease(Nr_orig);
                     NrxRelease(Nr_call);
                     NrxRelease(Nr_scope);
-                    return Nry__rc_t3600;
+                    return Nry__rc_t3604;
                 }
                 NrAM2x4Nira6Parser4Node_set(NrAM2x4Nira6Parser4Node_uniq(&(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args)), 0LL, NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, NrAM2x4Nira6Parser4Node_get(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args, 0LL), NULL));
                 NrM2x4Nira6Parser4Type* Nr_arrT = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)NrAM2x4Nira6Parser4Node_get(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args, 0LL))->Nr_type, Nr_scope);
@@ -52132,17 +51563,17 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
                     if (((Nr_innerT != NULL) && (Nr_elT != NULL))) {
                         Nr_Bool Nr_isVoidIn = ((Nr_innerT != NULL && NrxIsSubclass(((NrxObject*)Nr_innerT)->type_info, &Nrti_NrM2x4Nira6Parser8UnitType)) && NrxStringEq(((NrM2x4Nira6Parser8UnitType*)((NrM2x4Nira6Parser8UnitType*)(Nr_innerT)))->Nr_symbol, NrxConstString("Void", 4ULL)));
                         NrM2x4Nira6Parser4Type* Nr_matIn = (Nr_isVoidIn ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeBool)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_innerT)))));
-                        NrM2x4Nira6Parser8UnitType* Nry__rc_t3601 = NrnM2x4Nira6Parser8UnitType(NrxConstString("Task", 4ULL));
-                        NrAM2x4Nira6Parser4Type Nry__rc_t3602 = NryMkarr_NryTmp839(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_matIn)));
-                        NrM2x4Nira6Parser11GenericType* Nry__rc_t3603 = NrnM2x4Nira6Parser11GenericType(((NrM2x4Nira6Parser4Type*)Nry__rc_t3601), Nry__rc_t3602);
-                        NrmM2x4Nira8Analyzer13PassTypeCheck_ensureMaterializedType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser4Type*)Nry__rc_t3603), ((NrM2x4Nira6Parser4Node*)Nr_call)->Nr_range);
-                        NrxRelease(Nry__rc_t3603);
-                        NrrrAM2x4Nira6Parser4Type(Nry__rc_t3602);
-                        NrxRelease(Nry__rc_t3601);
-                        NrM2x4Nira6Parser4Type* Nry__rc_t3604 = (NrxStringEq(((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member, NrxConstString("race", 4ULL)) ? ((NrM2x4Nira6Parser4Type*)((((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_elT))))) : ((NrM2x4Nira6Parser4Type*)((((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_arrT))))));
+                        NrM2x4Nira6Parser8UnitType* Nry__rc_t3605 = NrnM2x4Nira6Parser8UnitType(NrxConstString("Task", 4ULL));
+                        NrAM2x4Nira6Parser4Type Nry__rc_t3606 = NryMkarr_NryTmp839(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_matIn)));
+                        NrM2x4Nira6Parser11GenericType* Nry__rc_t3607 = NrnM2x4Nira6Parser11GenericType(((NrM2x4Nira6Parser4Type*)Nry__rc_t3605), Nry__rc_t3606);
+                        NrmM2x4Nira8Analyzer13PassTypeCheck_ensureMaterializedType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser4Type*)Nry__rc_t3607), ((NrM2x4Nira6Parser4Node*)Nr_call)->Nr_range);
+                        NrxRelease(Nry__rc_t3607);
+                        NrrrAM2x4Nira6Parser4Type(Nry__rc_t3606);
+                        NrxRelease(Nry__rc_t3605);
+                        NrM2x4Nira6Parser4Type* Nry__rc_t3608 = (NrxStringEq(((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member, NrxConstString("race", 4ULL)) ? ((NrM2x4Nira6Parser4Type*)((((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_elT))))) : ((NrM2x4Nira6Parser4Type*)((((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_arrT))))));
                         NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-                        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3604;
-                        NrM2x4Nira6Parser4Node* Nry__rc_t3605 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+                        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3608;
+                        NrM2x4Nira6Parser4Node* Nry__rc_t3609 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
                         NrxRelease(Nr_matIn);
                         NrxRelease(Nr_innerT);
                         NrxRelease(Nr_elT);
@@ -52153,18 +51584,18 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
                         NrxRelease(Nr_orig);
                         NrxRelease(Nr_call);
                         NrxRelease(Nr_scope);
-                        return Nry__rc_t3605;
+                        return Nry__rc_t3609;
                     }
                     NrxRelease(Nr_innerT);
                     NrxRelease(Nr_elT);
                 }
-                Nr_String Nry__rc_t3606 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxConstString("Task.", 5ULL), NrxConstString("", 0ULL), false, false), ((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member, true, false), NrxConstString(" expects [Task<T>]", 18ULL), true, false);
-                NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)NrAM2x4Nira6Parser4Node_get(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args, 0LL))->Nr_range, Nry__rc_t3606);
-                Nrrr6String(Nry__rc_t3606);
-                NrM2x4Nira6Parser4Type* Nry__rc_t3607 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
+                Nr_String Nry__rc_t3610 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxConstString("Task.", 5ULL), NrxConstString("", 0ULL), false, false), ((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member, true, false), NrxConstString(" expects [Task<T>]", 18ULL), true, false);
+                NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)NrAM2x4Nira6Parser4Node_get(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args, 0LL))->Nr_range, Nry__rc_t3610);
+                Nrrr6String(Nry__rc_t3610);
+                NrM2x4Nira6Parser4Type* Nry__rc_t3611 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
                 NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-                ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3607;
-                NrM2x4Nira6Parser4Node* Nry__rc_t3608 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+                ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3611;
+                NrM2x4Nira6Parser4Node* Nry__rc_t3612 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
                 NrxRelease(Nr_arrT);
                 NrrrAM2x4Nira6Parser4Type(Nr_taskTargetArgs);
                 NrxRelease(Nr_ma);
@@ -52172,7 +51603,7 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
                 NrxRelease(Nr_orig);
                 NrxRelease(Nr_call);
                 NrxRelease(Nr_scope);
-                return Nry__rc_t3608;
+                return Nry__rc_t3612;
             }
         }
         NrrrAM2x4Nira6Parser4Type(Nr_taskTargetArgs);
@@ -52182,24 +51613,24 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
     NrM2x4Nira6Parser11GenericArgs* Nr_ga = NULL;
     if ((Nr_calleeNode != NULL && NrxIsSubclass(((NrxObject*)Nr_calleeNode)->type_info, &Nrti_NrM2x4Nira6Parser11GenericArgs))) {
         NrM2x4Nira6Parser11GenericArgs* Nr_g = ((NrM2x4Nira6Parser11GenericArgs*)NrxRetain(((NrM2x4Nira6Parser11GenericArgs*)(Nr_calleeNode))));
-        NrM2x4Nira6Parser11GenericArgs* Nry__rc_t3609 = ((NrM2x4Nira6Parser11GenericArgs*)NrxRetain(Nr_g));
+        NrM2x4Nira6Parser11GenericArgs* Nry__rc_t3613 = ((NrM2x4Nira6Parser11GenericArgs*)NrxRetain(Nr_g));
         NrxRelease(Nr_ga);
-        Nr_ga = Nry__rc_t3609;
-        NrM2x4Nira6Parser4Node* Nry__rc_t3610 = ((NrM2x4Nira6Parser4Node*)NrxRetain(((NrM2x4Nira6Parser11GenericArgs*)Nr_g)->Nr_target));
+        Nr_ga = Nry__rc_t3613;
+        NrM2x4Nira6Parser4Node* Nry__rc_t3614 = ((NrM2x4Nira6Parser4Node*)NrxRetain(((NrM2x4Nira6Parser11GenericArgs*)Nr_g)->Nr_target));
         NrxRelease(Nr_calleeNode);
-        Nr_calleeNode = Nry__rc_t3610;
+        Nr_calleeNode = Nry__rc_t3614;
         NrxRelease(Nr_g);
     }
     NrM2x4Nira8Analyzer10SymbolInfo* Nr_typeSym = NrmM2x4Nira8Analyzer13PassTypeCheck_resolveCalleeSymbol((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_calleeNode);
     if (((Nr_typeSym != NULL) && (((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_typeSym)->Nr_kind == NrM2x4Nira8Analyzer10SymbolKind_class) || (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_typeSym)->Nr_kind == NrM2x4Nira8Analyzer10SymbolKind_struct))))) {
         if ((Nr_calleeNode != NULL && NrxIsSubclass(((NrxObject*)Nr_calleeNode)->type_info, &Nrti_NrM2x4Nira6Parser12MemberAccess))) {
-            NrM2x4Nira6Parser4Node* Nry__rc_t3611 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser12MemberAccess*)(Nr_calleeNode))), NULL);
+            NrM2x4Nira6Parser4Node* Nry__rc_t3615 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser12MemberAccess*)(Nr_calleeNode))), NULL);
             NrxRelease(Nr_calleeNode);
-            Nr_calleeNode = Nry__rc_t3611;
+            Nr_calleeNode = Nry__rc_t3615;
         } else {
-            NrM2x4Nira6Parser4Type* Nry__rc_t3612 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_typeSym)->Nr_type));
+            NrM2x4Nira6Parser4Type* Nry__rc_t3616 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_typeSym)->Nr_type));
             NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_calleeNode)->Nr_type);
-            ((NrM2x4Nira6Parser4Node*)Nr_calleeNode)->Nr_type = Nry__rc_t3612;
+            ((NrM2x4Nira6Parser4Node*)Nr_calleeNode)->Nr_type = Nry__rc_t3616;
         }
         if ((NrxStringEq(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_typeSym)->Nr_name, NrxConstString("Error", 5ULL)) && (NrA6String_count(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_typeSym)->Nr_modulePath) == 0LL))) {
             Nr_Int Nr_i = 0LL;
@@ -52210,10 +51641,10 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
             if (((NrAM2x4Nira6Parser4Node_count(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args) != 1LL) || (!NrmM2x4Nira8Analyzer15AnalyzerContext_isAssignable((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeString, ((NrM2x4Nira6Parser4Node*)NrAM2x4Nira6Parser4Node_get(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args, 0LL))->Nr_type, NrAM2x4Nira6Parser4Node_get(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args, 0LL))))) {
                 NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_call)->Nr_range, NrxConstString("Error() expects 1 String argument", 33ULL));
             }
-            NrM2x4Nira6Parser4Type* Nry__rc_t3613 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeError));
+            NrM2x4Nira6Parser4Type* Nry__rc_t3617 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeError));
             NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-            ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3613;
-            NrM2x4Nira6Parser4Node* Nry__rc_t3614 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+            ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3617;
+            NrM2x4Nira6Parser4Node* Nry__rc_t3618 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
             NrxRelease(Nr_typeSym);
             NrxRelease(Nr_ga);
             NrxRelease(Nr_calleeNode);
@@ -52221,19 +51652,19 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
             NrxRelease(Nr_orig);
             NrxRelease(Nr_call);
             NrxRelease(Nr_scope);
-            return Nry__rc_t3614;
+            return Nry__rc_t3618;
         }
         NrA6String Nr_typeParams = ((NrA6String){ .heap = NULL });
         if ((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_typeSym)->Nr_declNode != NULL)) {
             if ((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_typeSym)->Nr_declNode != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_typeSym)->Nr_declNode)->type_info, &Nrti_NrM2x4Nira6Parser9ClassDecl))) {
-                NrA6String Nry__rc_t3615 = NrraA6String(((NrM2x4Nira6Parser9ClassDecl*)((NrM2x4Nira6Parser9ClassDecl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_typeSym)->Nr_declNode)))->Nr_typeParams);
+                NrA6String Nry__rc_t3619 = NrraA6String(((NrM2x4Nira6Parser9ClassDecl*)((NrM2x4Nira6Parser9ClassDecl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_typeSym)->Nr_declNode)))->Nr_typeParams);
                 NrrrA6String(Nr_typeParams);
-                Nr_typeParams = Nry__rc_t3615;
+                Nr_typeParams = Nry__rc_t3619;
             } else {
                 if ((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_typeSym)->Nr_declNode != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_typeSym)->Nr_declNode)->type_info, &Nrti_NrM2x4Nira6Parser10StructDecl))) {
-                    NrA6String Nry__rc_t3616 = NrraA6String(((NrM2x4Nira6Parser10StructDecl*)((NrM2x4Nira6Parser10StructDecl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_typeSym)->Nr_declNode)))->Nr_typeParams);
+                    NrA6String Nry__rc_t3620 = NrraA6String(((NrM2x4Nira6Parser10StructDecl*)((NrM2x4Nira6Parser10StructDecl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_typeSym)->Nr_declNode)))->Nr_typeParams);
                     NrrrA6String(Nr_typeParams);
-                    Nr_typeParams = Nry__rc_t3616;
+                    Nr_typeParams = Nry__rc_t3620;
                 }
             }
         }
@@ -52241,34 +51672,34 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
         NrM2x4Nira6Parser4Type* Nr_constructedType = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_typeSym)->Nr_type));
         if ((Nr_ga != NULL)) {
             NrAM2x4Nira6Parser4Type Nr_argTypes = ((NrAM2x4Nira6Parser4Type){ .heap = NULL });
-            NrAM2x4Nira6Parser11TypeLiteral Nry__rc_t3617 = NrraAM2x4Nira6Parser11TypeLiteral(((NrM2x4Nira6Parser11GenericArgs*)Nr_ga)->Nr_args);
-            NrAM2x4Nira6Parser11TypeLiteral NryTmp840 = Nry__rc_t3617;
+            NrAM2x4Nira6Parser11TypeLiteral Nry__rc_t3621 = NrraAM2x4Nira6Parser11TypeLiteral(((NrM2x4Nira6Parser11GenericArgs*)Nr_ga)->Nr_args);
+            NrAM2x4Nira6Parser11TypeLiteral NryTmp840 = Nry__rc_t3621;
             Nr_Int NryTmp841 = NrAM2x4Nira6Parser11TypeLiteral_count(NryTmp840);
             for (Nr_Int NryTmp842 = 0; NryTmp842 < NryTmp841; NryTmp842++) {
                 NrM2x4Nira6Parser11TypeLiteral* Nr_argLit = ((NrM2x4Nira6Parser11TypeLiteral*)NrxRetain(NryTmp840.heap->items[NryTmp842]));
                 NrM2x4Nira6Parser4Type* Nr_ct = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_argLit)->Nr_type, Nr_scope);
-                NrM2x4Nira6Parser4Type* Nry__rc_t3618 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_ct));
+                NrM2x4Nira6Parser4Type* Nry__rc_t3622 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_ct));
                 NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_argLit)->Nr_type);
-                ((NrM2x4Nira6Parser4Node*)Nr_argLit)->Nr_type = Nry__rc_t3618;
+                ((NrM2x4Nira6Parser4Node*)Nr_argLit)->Nr_type = Nry__rc_t3622;
                 NrmM2x4Nira8Analyzer13PassTypeCheck_ensureMaterializedType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_ct, ((NrM2x4Nira6Parser4Node*)Nr_argLit)->Nr_range);
-                NrM2x4Nira6Parser4Type* Nry__rc_t3619 = ((Nr_ct != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_ct)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown)))));
-                NrAM2x4Nira6Parser4Type_append(NrAM2x4Nira6Parser4Type_uniq(&(Nr_argTypes)), Nry__rc_t3619);
-                NrxRelease(Nry__rc_t3619);
+                NrM2x4Nira6Parser4Type* Nry__rc_t3623 = ((Nr_ct != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_ct)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown)))));
+                NrAM2x4Nira6Parser4Type_append(NrAM2x4Nira6Parser4Type_uniq(&(Nr_argTypes)), Nry__rc_t3623);
+                NrxRelease(Nry__rc_t3623);
                 NrxRelease(Nr_ct);
                 NrxRelease(Nr_argLit);
             }
-            NrrrAM2x4Nira6Parser11TypeLiteral(Nry__rc_t3617);
+            NrrrAM2x4Nira6Parser11TypeLiteral(Nry__rc_t3621);
             if (((NrxStringEq(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_typeSym)->Nr_name, NrxConstString("Flags", 5ULL)) && (NrA6String_count(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_typeSym)->Nr_modulePath) == 0LL)) && (NrAM2x4Nira6Parser4Type_count(Nr_argTypes) == 1LL))) {
                 NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type Nr_flRes = NrmM2x4Nira8Analyzer13PassTypeCheck_validateAndNormalizeFlags((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_argTypes, ((NrM2x4Nira6Parser4Node*)Nr_ga)->Nr_range);
                 if ((Nr_flRes.Nr_ok)) {
-                    NrAM2x4Nira6Parser4Type Nry__rc_t3620 = NrraAM2x4Nira6Parser4Type((Nr_flRes.Nr_normArgs));
+                    NrAM2x4Nira6Parser4Type Nry__rc_t3624 = NrraAM2x4Nira6Parser4Type((Nr_flRes.Nr_normArgs));
                     NrrrAM2x4Nira6Parser4Type(Nr_argTypes);
-                    Nr_argTypes = Nry__rc_t3620;
+                    Nr_argTypes = Nry__rc_t3624;
                 }
                 NrrrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type(Nr_flRes);
             }
-            NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3621 = NrmM2x4Nira8Analyzer13PassTypeCheck_materializeType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_typeSym, Nr_argTypes, ((NrM2x4Nira6Parser4Node*)Nr_ga)->Nr_range);
-            NrxRelease(Nry__rc_t3621);
+            NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3625 = NrmM2x4Nira8Analyzer13PassTypeCheck_materializeType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_typeSym, Nr_argTypes, ((NrM2x4Nira6Parser4Node*)Nr_ga)->Nr_range);
+            NrxRelease(Nry__rc_t3625);
             if ((NrA6String_count(Nr_typeParams) == NrAM2x4Nira6Parser4Type_count(Nr_argTypes))) {
                 Nr_Int Nr_i = 0LL;
                 while ((Nr_i < NrA6String_count(Nr_typeParams))) {
@@ -52277,12 +51708,12 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
                 }
             }
             NrM2x4Nira6Parser4Type* Nr_baseType = ((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_typeSym)->Nr_type != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_typeSym)->Nr_type)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser8UnitType(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_typeSym)->Nr_name)))));
-            NrM2x4Nira6Parser4Type* Nry__rc_t3622 = ((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser11GenericType(Nr_baseType, Nr_argTypes));
+            NrM2x4Nira6Parser4Type* Nry__rc_t3626 = ((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser11GenericType(Nr_baseType, Nr_argTypes));
             NrxRelease(Nr_constructedType);
-            Nr_constructedType = Nry__rc_t3622;
-            NrM2x4Nira6Parser4Type* Nry__rc_t3623 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_constructedType));
+            Nr_constructedType = Nry__rc_t3626;
+            NrM2x4Nira6Parser4Type* Nry__rc_t3627 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_constructedType));
             NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_ga)->Nr_type);
-            ((NrM2x4Nira6Parser4Node*)Nr_ga)->Nr_type = Nry__rc_t3623;
+            ((NrM2x4Nira6Parser4Node*)Nr_ga)->Nr_type = Nry__rc_t3627;
             NrxRelease(Nr_baseType);
             NrrrAM2x4Nira6Parser4Type(Nr_argTypes);
         } else {
@@ -52293,9 +51724,9 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
                     if (((Nr_expCan != NULL) && (Nr_expCan != NULL && NrxIsSubclass(((NrxObject*)Nr_expCan)->type_info, &Nrti_NrM2x4Nira6Parser11GenericType)))) {
                         NrM2x4Nira6Parser11GenericType* Nr_expGt = ((NrM2x4Nira6Parser11GenericType*)NrxRetain(((NrM2x4Nira6Parser11GenericType*)(Nr_expCan))));
                         if ((NrAM2x4Nira6Parser4Type_count(((NrM2x4Nira6Parser11GenericType*)Nr_expGt)->Nr_args) == 1LL)) {
-                            NrM2x4Nira6Parser4Type* Nry__rc_t3624 = ((NrM2x4Nira6Parser4Type*)NrxRetain(NrAM2x4Nira6Parser4Type_get(((NrM2x4Nira6Parser11GenericType*)Nr_expGt)->Nr_args, 0LL)));
+                            NrM2x4Nira6Parser4Type* Nry__rc_t3628 = ((NrM2x4Nira6Parser4Type*)NrxRetain(NrAM2x4Nira6Parser4Type_get(((NrM2x4Nira6Parser11GenericType*)Nr_expGt)->Nr_args, 0LL)));
                             NrxRelease(Nr_inferredT);
-                            Nr_inferredT = Nry__rc_t3624;
+                            Nr_inferredT = Nry__rc_t3628;
                         }
                         NrxRelease(Nr_expGt);
                     }
@@ -52305,34 +51736,34 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
                     NrM2x4Nira6Parser4Node* Nr_checkedArg0 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, NrAM2x4Nira6Parser4Node_get(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args, 0LL), Nr_inferredT);
                     NrAM2x4Nira6Parser4Node_set(NrAM2x4Nira6Parser4Node_uniq(&(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args)), 0LL, ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_checkedArg0)));
                     if ((((Nr_inferredT == NULL) && (((NrM2x4Nira6Parser4Node*)Nr_checkedArg0)->Nr_type != NULL)) && (!((((NrM2x4Nira6Parser4Node*)Nr_checkedArg0)->Nr_type != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira6Parser4Node*)Nr_checkedArg0)->Nr_type)->type_info, &Nrti_NrM2x4Nira6Parser11UnknownType)))))) {
-                        NrM2x4Nira6Parser4Type* Nry__rc_t3625 = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_checkedArg0)->Nr_type, Nr_scope);
+                        NrM2x4Nira6Parser4Type* Nry__rc_t3629 = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_checkedArg0)->Nr_type, Nr_scope);
                         NrxRelease(Nr_inferredT);
-                        Nr_inferredT = Nry__rc_t3625;
+                        Nr_inferredT = Nry__rc_t3629;
                         if (((NrxStringEq(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_typeSym)->Nr_name, NrxConstString("WeakRef", 7ULL)) && (Nr_inferredT != NULL)) && (Nr_inferredT != NULL && NrxIsSubclass(((NrxObject*)Nr_inferredT)->type_info, &Nrti_NrM2x4Nira6Parser12OptionalType)))) {
-                            NrM2x4Nira6Parser4Type* Nry__rc_t3626 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser12OptionalType*)(((NrM2x4Nira6Parser12OptionalType*)(Nr_inferredT))))->Nr_inner));
+                            NrM2x4Nira6Parser4Type* Nry__rc_t3630 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser12OptionalType*)(((NrM2x4Nira6Parser12OptionalType*)(Nr_inferredT))))->Nr_inner));
                             NrxRelease(Nr_inferredT);
-                            Nr_inferredT = Nry__rc_t3626;
+                            Nr_inferredT = Nry__rc_t3630;
                         }
                     }
                     NrxRelease(Nr_checkedArg0);
                 }
                 if (((Nr_inferredT != NULL) && (!((Nr_inferredT != NULL && NrxIsSubclass(((NrxObject*)Nr_inferredT)->type_info, &Nrti_NrM2x4Nira6Parser11UnknownType)))))) {
                     NrAM2x4Nira6Parser4Type Nr_argTypes = NryMkarr_NryTmp843(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_inferredT)));
-                    NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3627 = NrmM2x4Nira8Analyzer13PassTypeCheck_materializeType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_typeSym, Nr_argTypes, ((NrM2x4Nira6Parser4Node*)Nr_call)->Nr_range);
-                    NrxRelease(Nry__rc_t3627);
+                    NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3631 = NrmM2x4Nira8Analyzer13PassTypeCheck_materializeType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_typeSym, Nr_argTypes, ((NrM2x4Nira6Parser4Node*)Nr_call)->Nr_range);
+                    NrxRelease(Nry__rc_t3631);
                     NrH6StringM2x4Nira6Parser4Type_set_impl(NrH6StringM2x4Nira6Parser4Type_uniq(&(Nr_ctorBindings)), NrxConstString("T", 1ULL), ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_inferredT)), true);
                     NrM2x4Nira6Parser4Type* Nr_baseType = ((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_typeSym)->Nr_type != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_typeSym)->Nr_type)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser8UnitType(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_typeSym)->Nr_name)))));
-                    NrM2x4Nira6Parser4Type* Nry__rc_t3628 = ((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser11GenericType(Nr_baseType, Nr_argTypes));
+                    NrM2x4Nira6Parser4Type* Nry__rc_t3632 = ((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser11GenericType(Nr_baseType, Nr_argTypes));
                     NrxRelease(Nr_constructedType);
-                    Nr_constructedType = Nry__rc_t3628;
+                    Nr_constructedType = Nry__rc_t3632;
                     NrAM2x4Nira6Parser11TypeLiteral Nr_gaArgs = NryMkarr_NryTmp844(NrnM2x4Nira6Parser11TypeLiteral(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_callee)->Nr_range, Nr_inferredT));
                     NrM2x4Nira6Parser11GenericArgs* Nr_newGa = NrnM2x4Nira6Parser11GenericArgs(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_callee)->Nr_range, Nr_calleeNode, Nr_gaArgs);
-                    NrM2x4Nira6Parser4Type* Nry__rc_t3629 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_constructedType));
+                    NrM2x4Nira6Parser4Type* Nry__rc_t3633 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_constructedType));
                     NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_newGa)->Nr_type);
-                    ((NrM2x4Nira6Parser4Node*)Nr_newGa)->Nr_type = Nry__rc_t3629;
-                    NrM2x4Nira6Parser4Node* Nry__rc_t3630 = ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser11GenericArgs*)NrxRetain(Nr_newGa)));
+                    ((NrM2x4Nira6Parser4Node*)Nr_newGa)->Nr_type = Nry__rc_t3633;
+                    NrM2x4Nira6Parser4Node* Nry__rc_t3634 = ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser11GenericArgs*)NrxRetain(Nr_newGa)));
                     NrxRelease(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_callee);
-                    ((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_callee = Nry__rc_t3630;
+                    ((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_callee = Nry__rc_t3634;
                     NrxRelease(Nr_newGa);
                     NrrrAM2x4Nira6Parser11TypeLiteral(Nr_gaArgs);
                     NrxRelease(Nr_baseType);
@@ -52363,10 +51794,10 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
                 Nr_i = (Nr_i + 1LL);
             }
         }
-        NrM2x4Nira6Parser4Type* Nry__rc_t3631 = (Nr_ctorThrows ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser9ErrorType(Nr_constructedType)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_constructedType)))));
+        NrM2x4Nira6Parser4Type* Nry__rc_t3635 = (Nr_ctorThrows ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser9ErrorType(Nr_constructedType)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_constructedType)))));
         NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3631;
-        NrM2x4Nira6Parser4Node* Nry__rc_t3632 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3635;
+        NrM2x4Nira6Parser4Node* Nry__rc_t3636 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
         NrxRelease(Nr_constructedType);
         NrrrH6StringM2x4Nira6Parser4Type(Nr_ctorBindings);
         NrrrA6String(Nr_typeParams);
@@ -52377,7 +51808,7 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
         NrxRelease(Nr_orig);
         NrxRelease(Nr_call);
         NrxRelease(Nr_scope);
-        return Nry__rc_t3632;
+        return Nry__rc_t3636;
     }
     if ((((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_callee != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_callee)->type_info, &Nrti_NrM2x4Nira6Parser12MemberAccess))) {
         NrM2x4Nira6Parser12MemberAccess* Nr_ma = ((NrM2x4Nira6Parser12MemberAccess*)NrxRetain(((NrM2x4Nira6Parser12MemberAccess*)(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_callee))));
@@ -52385,12 +51816,12 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
         NrM2x4Nira6Parser11GenericArgs* Nr_altGa = NULL;
         if ((Nr_altTargetNode != NULL && NrxIsSubclass(((NrxObject*)Nr_altTargetNode)->type_info, &Nrti_NrM2x4Nira6Parser11GenericArgs))) {
             NrM2x4Nira6Parser11GenericArgs* Nr_g = ((NrM2x4Nira6Parser11GenericArgs*)NrxRetain(((NrM2x4Nira6Parser11GenericArgs*)(Nr_altTargetNode))));
-            NrM2x4Nira6Parser11GenericArgs* Nry__rc_t3633 = ((NrM2x4Nira6Parser11GenericArgs*)NrxRetain(Nr_g));
+            NrM2x4Nira6Parser11GenericArgs* Nry__rc_t3637 = ((NrM2x4Nira6Parser11GenericArgs*)NrxRetain(Nr_g));
             NrxRelease(Nr_altGa);
-            Nr_altGa = Nry__rc_t3633;
-            NrM2x4Nira6Parser4Node* Nry__rc_t3634 = ((NrM2x4Nira6Parser4Node*)NrxRetain(((NrM2x4Nira6Parser11GenericArgs*)Nr_g)->Nr_target));
+            Nr_altGa = Nry__rc_t3637;
+            NrM2x4Nira6Parser4Node* Nry__rc_t3638 = ((NrM2x4Nira6Parser4Node*)NrxRetain(((NrM2x4Nira6Parser11GenericArgs*)Nr_g)->Nr_target));
             NrxRelease(Nr_altTargetNode);
-            Nr_altTargetNode = Nry__rc_t3634;
+            Nr_altTargetNode = Nry__rc_t3638;
             NrxRelease(Nr_g);
         }
         NrM2x4Nira8Analyzer10SymbolInfo* Nr_altTypeSym = NrmM2x4Nira8Analyzer13PassTypeCheck_resolveCalleeSymbol((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_altTargetNode);
@@ -52398,62 +51829,62 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
             NrM2x4Nira6Parser10CreateDecl* Nr_altCr = NULL;
             if ((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_altTypeSym)->Nr_declNode != NULL)) {
                 if ((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_altTypeSym)->Nr_declNode != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_altTypeSym)->Nr_declNode)->type_info, &Nrti_NrM2x4Nira6Parser9ClassDecl))) {
-                    NrM2x4Nira6Parser10CreateDecl* Nry__rc_t3635 = NrmM2x4Nira8Analyzer13PassTypeCheck_findAltCreateInClass((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, ((NrM2x4Nira6Parser9ClassDecl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_altTypeSym)->Nr_declNode)), ((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member, Nr_scope);
+                    NrM2x4Nira6Parser10CreateDecl* Nry__rc_t3639 = NrmM2x4Nira8Analyzer13PassTypeCheck_findAltCreateInClass((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, ((NrM2x4Nira6Parser9ClassDecl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_altTypeSym)->Nr_declNode)), ((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member, Nr_scope);
                     NrxRelease(Nr_altCr);
-                    Nr_altCr = Nry__rc_t3635;
+                    Nr_altCr = Nry__rc_t3639;
                 } else {
                     if ((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_altTypeSym)->Nr_declNode != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_altTypeSym)->Nr_declNode)->type_info, &Nrti_NrM2x4Nira6Parser10StructDecl))) {
-                        NrM2x4Nira6Parser10CreateDecl* Nry__rc_t3636 = NrmM2x4Nira8Analyzer13PassTypeCheck_findAltCreateInStruct((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, ((NrM2x4Nira6Parser10StructDecl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_altTypeSym)->Nr_declNode)), ((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member);
+                        NrM2x4Nira6Parser10CreateDecl* Nry__rc_t3640 = NrmM2x4Nira8Analyzer13PassTypeCheck_findAltCreateInStruct((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, ((NrM2x4Nira6Parser10StructDecl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_altTypeSym)->Nr_declNode)), ((NrM2x4Nira6Parser12MemberAccess*)Nr_ma)->Nr_member);
                         NrxRelease(Nr_altCr);
-                        Nr_altCr = Nry__rc_t3636;
+                        Nr_altCr = Nry__rc_t3640;
                     }
                 }
             }
             if ((Nr_altCr != NULL)) {
                 if ((Nr_altTargetNode != NULL && NrxIsSubclass(((NrxObject*)Nr_altTargetNode)->type_info, &Nrti_NrM2x4Nira6Parser12MemberAccess))) {
-                    NrM2x4Nira6Parser4Node* Nry__rc_t3637 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser12MemberAccess*)(Nr_altTargetNode))), NULL);
+                    NrM2x4Nira6Parser4Node* Nry__rc_t3641 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser12MemberAccess*)(Nr_altTargetNode))), NULL);
                     NrxRelease(Nr_altTargetNode);
-                    Nr_altTargetNode = Nry__rc_t3637;
+                    Nr_altTargetNode = Nry__rc_t3641;
                 } else {
-                    NrM2x4Nira6Parser4Type* Nry__rc_t3638 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_altTypeSym)->Nr_type));
+                    NrM2x4Nira6Parser4Type* Nry__rc_t3642 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_altTypeSym)->Nr_type));
                     NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_altTargetNode)->Nr_type);
-                    ((NrM2x4Nira6Parser4Node*)Nr_altTargetNode)->Nr_type = Nry__rc_t3638;
+                    ((NrM2x4Nira6Parser4Node*)Nr_altTargetNode)->Nr_type = Nry__rc_t3642;
                 }
                 NrA6String Nr_typeParams = ((NrA6String){ .heap = NULL });
                 if ((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_altTypeSym)->Nr_declNode != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_altTypeSym)->Nr_declNode)->type_info, &Nrti_NrM2x4Nira6Parser9ClassDecl))) {
-                    NrA6String Nry__rc_t3639 = NrraA6String(((NrM2x4Nira6Parser9ClassDecl*)(((NrM2x4Nira6Parser9ClassDecl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_altTypeSym)->Nr_declNode))))->Nr_typeParams);
+                    NrA6String Nry__rc_t3643 = NrraA6String(((NrM2x4Nira6Parser9ClassDecl*)(((NrM2x4Nira6Parser9ClassDecl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_altTypeSym)->Nr_declNode))))->Nr_typeParams);
                     NrrrA6String(Nr_typeParams);
-                    Nr_typeParams = Nry__rc_t3639;
+                    Nr_typeParams = Nry__rc_t3643;
                 } else {
                     if ((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_altTypeSym)->Nr_declNode != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_altTypeSym)->Nr_declNode)->type_info, &Nrti_NrM2x4Nira6Parser10StructDecl))) {
-                        NrA6String Nry__rc_t3640 = NrraA6String(((NrM2x4Nira6Parser10StructDecl*)(((NrM2x4Nira6Parser10StructDecl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_altTypeSym)->Nr_declNode))))->Nr_typeParams);
+                        NrA6String Nry__rc_t3644 = NrraA6String(((NrM2x4Nira6Parser10StructDecl*)(((NrM2x4Nira6Parser10StructDecl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_altTypeSym)->Nr_declNode))))->Nr_typeParams);
                         NrrrA6String(Nr_typeParams);
-                        Nr_typeParams = Nry__rc_t3640;
+                        Nr_typeParams = Nry__rc_t3644;
                     }
                 }
                 NrH6StringM2x4Nira6Parser4Type Nr_ctorBindings = ((NrH6StringM2x4Nira6Parser4Type){ .heap = NULL });
                 NrM2x4Nira6Parser4Type* Nr_constructedType = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_altTypeSym)->Nr_type));
                 if ((Nr_altGa != NULL)) {
                     NrAM2x4Nira6Parser4Type Nr_argTypes = ((NrAM2x4Nira6Parser4Type){ .heap = NULL });
-                    NrAM2x4Nira6Parser11TypeLiteral Nry__rc_t3641 = NrraAM2x4Nira6Parser11TypeLiteral(((NrM2x4Nira6Parser11GenericArgs*)Nr_altGa)->Nr_args);
-                    NrAM2x4Nira6Parser11TypeLiteral NryTmp845 = Nry__rc_t3641;
+                    NrAM2x4Nira6Parser11TypeLiteral Nry__rc_t3645 = NrraAM2x4Nira6Parser11TypeLiteral(((NrM2x4Nira6Parser11GenericArgs*)Nr_altGa)->Nr_args);
+                    NrAM2x4Nira6Parser11TypeLiteral NryTmp845 = Nry__rc_t3645;
                     Nr_Int NryTmp846 = NrAM2x4Nira6Parser11TypeLiteral_count(NryTmp845);
                     for (Nr_Int NryTmp847 = 0; NryTmp847 < NryTmp846; NryTmp847++) {
                         NrM2x4Nira6Parser11TypeLiteral* Nr_argLit = ((NrM2x4Nira6Parser11TypeLiteral*)NrxRetain(NryTmp845.heap->items[NryTmp847]));
                         NrM2x4Nira6Parser4Type* Nr_ct = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_argLit)->Nr_type, Nr_scope);
-                        NrM2x4Nira6Parser4Type* Nry__rc_t3642 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_ct));
+                        NrM2x4Nira6Parser4Type* Nry__rc_t3646 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_ct));
                         NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_argLit)->Nr_type);
-                        ((NrM2x4Nira6Parser4Node*)Nr_argLit)->Nr_type = Nry__rc_t3642;
+                        ((NrM2x4Nira6Parser4Node*)Nr_argLit)->Nr_type = Nry__rc_t3646;
                         NrmM2x4Nira8Analyzer13PassTypeCheck_ensureMaterializedType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_ct, ((NrM2x4Nira6Parser4Node*)Nr_argLit)->Nr_range);
-                        NrM2x4Nira6Parser4Type* Nry__rc_t3643 = ((Nr_ct != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_ct)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown)))));
-                        NrAM2x4Nira6Parser4Type_append(NrAM2x4Nira6Parser4Type_uniq(&(Nr_argTypes)), Nry__rc_t3643);
-                        NrxRelease(Nry__rc_t3643);
+                        NrM2x4Nira6Parser4Type* Nry__rc_t3647 = ((Nr_ct != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_ct)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown)))));
+                        NrAM2x4Nira6Parser4Type_append(NrAM2x4Nira6Parser4Type_uniq(&(Nr_argTypes)), Nry__rc_t3647);
+                        NrxRelease(Nry__rc_t3647);
                         NrxRelease(Nr_ct);
                         NrxRelease(Nr_argLit);
                     }
-                    NrrrAM2x4Nira6Parser11TypeLiteral(Nry__rc_t3641);
-                    NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3644 = NrmM2x4Nira8Analyzer13PassTypeCheck_materializeType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_altTypeSym, Nr_argTypes, ((NrM2x4Nira6Parser4Node*)Nr_altGa)->Nr_range);
-                    NrxRelease(Nry__rc_t3644);
+                    NrrrAM2x4Nira6Parser11TypeLiteral(Nry__rc_t3645);
+                    NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3648 = NrmM2x4Nira8Analyzer13PassTypeCheck_materializeType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_altTypeSym, Nr_argTypes, ((NrM2x4Nira6Parser4Node*)Nr_altGa)->Nr_range);
+                    NrxRelease(Nry__rc_t3648);
                     if ((NrA6String_count(Nr_typeParams) == NrAM2x4Nira6Parser4Type_count(Nr_argTypes))) {
                         Nr_Int Nr_i = 0LL;
                         while ((Nr_i < NrA6String_count(Nr_typeParams))) {
@@ -52462,12 +51893,12 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
                         }
                     }
                     NrM2x4Nira6Parser4Type* Nr_baseType = ((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_altTypeSym)->Nr_type != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_altTypeSym)->Nr_type)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser8UnitType(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_altTypeSym)->Nr_name)))));
-                    NrM2x4Nira6Parser4Type* Nry__rc_t3645 = ((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser11GenericType(Nr_baseType, Nr_argTypes));
+                    NrM2x4Nira6Parser4Type* Nry__rc_t3649 = ((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser11GenericType(Nr_baseType, Nr_argTypes));
                     NrxRelease(Nr_constructedType);
-                    Nr_constructedType = Nry__rc_t3645;
-                    NrM2x4Nira6Parser4Type* Nry__rc_t3646 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_constructedType));
+                    Nr_constructedType = Nry__rc_t3649;
+                    NrM2x4Nira6Parser4Type* Nry__rc_t3650 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_constructedType));
                     NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_altGa)->Nr_type);
-                    ((NrM2x4Nira6Parser4Node*)Nr_altGa)->Nr_type = Nry__rc_t3646;
+                    ((NrM2x4Nira6Parser4Node*)Nr_altGa)->Nr_type = Nry__rc_t3650;
                     NrxRelease(Nr_baseType);
                     NrrrAM2x4Nira6Parser4Type(Nr_argTypes);
                 } else {
@@ -52476,10 +51907,10 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
                     }
                 }
                 Nr_Bool Nr_ctorThrows = NrmM2x4Nira8Analyzer13PassTypeCheck_checkCreateArgs((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_altCr, Nr_call, Nr_ctorBindings);
-                NrM2x4Nira6Parser4Type* Nry__rc_t3647 = (Nr_ctorThrows ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser9ErrorType(Nr_constructedType)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_constructedType)))));
+                NrM2x4Nira6Parser4Type* Nry__rc_t3651 = (Nr_ctorThrows ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser9ErrorType(Nr_constructedType)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_constructedType)))));
                 NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-                ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3647;
-                NrM2x4Nira6Parser4Node* Nry__rc_t3648 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+                ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3651;
+                NrM2x4Nira6Parser4Node* Nry__rc_t3652 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
                 NrxRelease(Nr_constructedType);
                 NrrrH6StringM2x4Nira6Parser4Type(Nr_ctorBindings);
                 NrrrA6String(Nr_typeParams);
@@ -52495,7 +51926,7 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
                 NrxRelease(Nr_orig);
                 NrxRelease(Nr_call);
                 NrxRelease(Nr_scope);
-                return Nry__rc_t3648;
+                return Nry__rc_t3652;
             }
             NrxRelease(Nr_altCr);
         }
@@ -52505,9 +51936,9 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
         NrxRelease(Nr_ma);
     }
     NrM2x4Nira6Parser4Node* Nr_checkedCallee = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_callee, NULL);
-    NrM2x4Nira6Parser4Node* Nry__rc_t3649 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_checkedCallee));
+    NrM2x4Nira6Parser4Node* Nry__rc_t3653 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_checkedCallee));
     NrxRelease(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_callee);
-    ((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_callee = Nry__rc_t3649;
+    ((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_callee = Nry__rc_t3653;
     NrM2x4Nira6Parser8FuncDecl* Nr_fnDecl = NrmM2x4Nira8Analyzer13PassTypeCheck_findFuncDeclForCallee((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_checkedCallee);
     if ((((Nr_fnDecl != NULL) && (NrA6String_count(((NrM2x4Nira6Parser8FuncDecl*)Nr_fnDecl)->Nr_typeParams) > 0LL)) && (!((Nr_checkedCallee != NULL && NrxIsSubclass(((NrxObject*)Nr_checkedCallee)->type_info, &Nrti_NrM2x4Nira6Parser11GenericArgs)))))) {
         NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_checkedCallee)->Nr_range, NrxConstString("generic function requires type arguments", 40ULL));
@@ -52516,9 +51947,9 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
     if ((((NrM2x4Nira6Parser4Node*)Nr_checkedCallee)->Nr_type != NULL)) {
         NrM2x4Nira6Parser4Type* Nr_ct = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_checkedCallee)->Nr_type, Nr_scope);
         if ((Nr_ct != NULL)) {
-            NrM2x4Nira6Parser4Type* Nry__rc_t3650 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_ct));
+            NrM2x4Nira6Parser4Type* Nry__rc_t3654 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_ct));
             NrxRelease(Nr_calleeType);
-            Nr_calleeType = Nry__rc_t3650;
+            Nr_calleeType = Nry__rc_t3654;
         }
         NrxRelease(Nr_ct);
     }
@@ -52528,10 +51959,10 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
             NrAM2x4Nira6Parser4Node_set(NrAM2x4Nira6Parser4Node_uniq(&(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args)), Nr_i, NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, NrAM2x4Nira6Parser4Node_get(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args, Nr_i), NULL));
             Nr_i = (Nr_i + 1LL);
         }
-        NrM2x4Nira6Parser4Type* Nry__rc_t3651 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
+        NrM2x4Nira6Parser4Type* Nry__rc_t3655 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
         NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3651;
-        NrM2x4Nira6Parser4Node* Nry__rc_t3652 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3655;
+        NrM2x4Nira6Parser4Node* Nry__rc_t3656 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
         NrxRelease(Nr_calleeType);
         NrxRelease(Nr_fnDecl);
         NrxRelease(Nr_checkedCallee);
@@ -52542,7 +51973,7 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
         NrxRelease(Nr_orig);
         NrxRelease(Nr_call);
         NrxRelease(Nr_scope);
-        return Nry__rc_t3652;
+        return Nry__rc_t3656;
     }
     if ((!((Nr_calleeType != NULL && NrxIsSubclass(((NrxObject*)Nr_calleeType)->type_info, &Nrti_NrM2x4Nira6Parser11ClosureType))))) {
         if ((Nr_calleeType != NULL && NrxIsSubclass(((NrxObject*)Nr_calleeType)->type_info, &Nrti_NrM2x4Nira6Parser11GenericType))) {
@@ -52557,9 +51988,9 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
                         Nr_j = (Nr_j + 1LL);
                     }
                     NrM2x4Nira6Parser4Type* Nr_fpRet = ((NrM2x4Nira6Parser4Type*)NrxRetain(NrAM2x4Nira6Parser4Type_get(((NrM2x4Nira6Parser11GenericType*)Nr_cgt)->Nr_args, (NrAM2x4Nira6Parser4Type_count(((NrM2x4Nira6Parser11GenericType*)Nr_cgt)->Nr_args) - 1LL))));
-                    NrM2x4Nira6Parser4Type* Nry__rc_t3653 = ((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser11ClosureType(Nr_fpParams, Nr_fpRet));
+                    NrM2x4Nira6Parser4Type* Nry__rc_t3657 = ((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser11ClosureType(Nr_fpParams, Nr_fpRet));
                     NrxRelease(Nr_calleeType);
-                    Nr_calleeType = Nry__rc_t3653;
+                    Nr_calleeType = Nry__rc_t3657;
                     NrxRelease(Nr_fpRet);
                     NrrrAM2x4Nira6Parser4Type(Nr_fpParams);
                 }
@@ -52575,10 +52006,10 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
             Nr_i = (Nr_i + 1LL);
         }
         NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_checkedCallee)->Nr_range, NrxConstString("expression is not callable", 26ULL));
-        NrM2x4Nira6Parser4Type* Nry__rc_t3654 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
+        NrM2x4Nira6Parser4Type* Nry__rc_t3658 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
         NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3654;
-        NrM2x4Nira6Parser4Node* Nry__rc_t3655 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3658;
+        NrM2x4Nira6Parser4Node* Nry__rc_t3659 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
         NrxRelease(Nr_calleeType);
         NrxRelease(Nr_fnDecl);
         NrxRelease(Nr_checkedCallee);
@@ -52589,7 +52020,7 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
         NrxRelease(Nr_orig);
         NrxRelease(Nr_call);
         NrxRelease(Nr_scope);
-        return Nry__rc_t3655;
+        return Nry__rc_t3659;
     }
     NrM2x4Nira6Parser11ClosureType* Nr_clType = ((NrM2x4Nira6Parser11ClosureType*)NrxRetain(((NrM2x4Nira6Parser11ClosureType*)(Nr_calleeType))));
     Nr_Int Nr_maxArgs = NrAM2x4Nira6Parser4Type_count(((NrM2x4Nira6Parser11ClosureType*)Nr_clType)->Nr_params);
@@ -52623,10 +52054,10 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
     if (((NrAM2x4Nira6Parser4Node_count(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args) < Nr_minArgs) || (NrAM2x4Nira6Parser4Node_count(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args) > Nr_maxArgs))) {
         NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_call)->Nr_range, NrxConstString("incorrect number of arguments in call", 37ULL));
     }
-    NrM2x4Nira6Parser4Type* Nry__rc_t3656 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser11ClosureType*)Nr_clType)->Nr_returnType));
+    NrM2x4Nira6Parser4Type* Nry__rc_t3660 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser11ClosureType*)Nr_clType)->Nr_returnType));
     NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-    ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3656;
-    NrM2x4Nira6Parser4Node* Nry__rc_t3657 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+    ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3660;
+    NrM2x4Nira6Parser4Node* Nry__rc_t3661 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
     NrxRelease(Nr_clType);
     NrxRelease(Nr_calleeType);
     NrxRelease(Nr_fnDecl);
@@ -52638,70 +52069,22 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkCall(NrM2x4Nira
     NrxRelease(Nr_orig);
     NrxRelease(Nr_call);
     NrxRelease(Nr_scope);
-    return Nry__rc_t3657;
+    return Nry__rc_t3661;
 }
 
 NrM2x4Nira6Parser10CreateDecl* NrmM2x4Nira8Analyzer13PassTypeCheck_findCreateInClass(NrM2x4Nira8Analyzer13PassTypeCheck* Nr_self, NrM2x4Nira6Parser9ClassDecl* Nr_cl, NrM2x4Nira8Analyzer5Scope* Nr_scope) {
     Nr_cl = ((NrM2x4Nira6Parser9ClassDecl*)NrxRetain(Nr_cl));
     Nr_scope = ((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_scope));
-    NrAM2x4Nira6Parser4Node Nry__rc_t3658 = NrraAM2x4Nira6Parser4Node(((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_members);
-    NrAM2x4Nira6Parser4Node NryTmp848 = Nry__rc_t3658;
+    NrAM2x4Nira6Parser4Node Nry__rc_t3662 = NrraAM2x4Nira6Parser4Node(((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_members);
+    NrAM2x4Nira6Parser4Node NryTmp848 = Nry__rc_t3662;
     Nr_Int NryTmp849 = NrAM2x4Nira6Parser4Node_count(NryTmp848);
     for (Nr_Int NryTmp850 = 0; NryTmp850 < NryTmp849; NryTmp850++) {
         NrM2x4Nira6Parser4Node* Nr_m = ((NrM2x4Nira6Parser4Node*)NrxRetain(NryTmp848.heap->items[NryTmp850]));
         if (((Nr_m != NULL && NrxIsSubclass(((NrxObject*)Nr_m)->type_info, &Nrti_NrM2x4Nira6Parser10CreateDecl)) && (NrxStringCount(((NrM2x4Nira6Parser10CreateDecl*)(((NrM2x4Nira6Parser10CreateDecl*)(Nr_m))))->Nr_name) == 0LL))) {
-            NrM2x4Nira6Parser10CreateDecl* Nry__rc_t3659 = ((NrM2x4Nira6Parser10CreateDecl*)NrxRetain(((NrM2x4Nira6Parser10CreateDecl*)(Nr_m))));
-            NrxRelease(Nr_m);
-            NrrrAM2x4Nira6Parser4Node(Nry__rc_t3658);
-            NrxRelease(Nr_scope);
-            NrxRelease(Nr_cl);
-            return Nry__rc_t3659;
-        }
-        NrxRelease(Nr_m);
-    }
-    NrrrAM2x4Nira6Parser4Node(Nry__rc_t3658);
-    if ((((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_baseType != NULL)) {
-        NrM2x4Nira8Analyzer10SymbolInfo* Nr_baseSym = NrmM2x4Nira8Analyzer15AnalyzerContext_resolveTypeSymbol((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_baseType)->Nr_type, Nr_scope);
-        if ((((Nr_baseSym != NULL) && (((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_baseType)->Nr_type != NULL)) && (((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_baseType)->Nr_type != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_baseType)->Nr_type)->type_info, &Nrti_NrM2x4Nira6Parser11GenericType)))) {
-            NrM2x4Nira6Parser11GenericType* Nr_gt = ((NrM2x4Nira6Parser11GenericType*)NrxRetain(((NrM2x4Nira6Parser11GenericType*)(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_baseType)->Nr_type))));
-            NrM2x4Nira8Analyzer10SymbolInfo* Nr_matBase = NrmM2x4Nira8Analyzer13PassTypeCheck_materializeType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_baseSym, ((NrM2x4Nira6Parser11GenericType*)Nr_gt)->Nr_args, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_baseType)->Nr_range);
-            if ((Nr_matBase != NULL)) {
-                NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3660 = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(Nr_matBase));
-                NrxRelease(Nr_baseSym);
-                Nr_baseSym = Nry__rc_t3660;
-            }
-            NrxRelease(Nr_matBase);
-            NrxRelease(Nr_gt);
-        }
-        if ((((Nr_baseSym != NULL) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym)->Nr_declNode != NULL)) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym)->Nr_declNode != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym)->Nr_declNode)->type_info, &Nrti_NrM2x4Nira6Parser9ClassDecl)))) {
-            NrM2x4Nira6Parser10CreateDecl* Nry__rc_t3661 = NrmM2x4Nira8Analyzer13PassTypeCheck_findCreateInClass((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, ((NrM2x4Nira6Parser9ClassDecl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym)->Nr_declNode)), Nr_scope);
-            NrxRelease(Nr_baseSym);
-            NrxRelease(Nr_scope);
-            NrxRelease(Nr_cl);
-            return Nry__rc_t3661;
-        }
-        NrxRelease(Nr_baseSym);
-    }
-    NrxRelease(Nr_scope);
-    NrxRelease(Nr_cl);
-    return NULL;
-}
-
-NrM2x4Nira6Parser10CreateDecl* NrmM2x4Nira8Analyzer13PassTypeCheck_findAltCreateInClass(NrM2x4Nira8Analyzer13PassTypeCheck* Nr_self, NrM2x4Nira6Parser9ClassDecl* Nr_cl, Nr_String Nr_name, NrM2x4Nira8Analyzer5Scope* Nr_scope) {
-    Nr_cl = ((NrM2x4Nira6Parser9ClassDecl*)NrxRetain(Nr_cl));
-    Nr_name = Nrra6String(Nr_name);
-    Nr_scope = ((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_scope));
-    NrAM2x4Nira6Parser4Node Nry__rc_t3662 = NrraAM2x4Nira6Parser4Node(((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_members);
-    NrAM2x4Nira6Parser4Node NryTmp851 = Nry__rc_t3662;
-    Nr_Int NryTmp852 = NrAM2x4Nira6Parser4Node_count(NryTmp851);
-    for (Nr_Int NryTmp853 = 0; NryTmp853 < NryTmp852; NryTmp853++) {
-        NrM2x4Nira6Parser4Node* Nr_m = ((NrM2x4Nira6Parser4Node*)NrxRetain(NryTmp851.heap->items[NryTmp853]));
-        if (((Nr_m != NULL && NrxIsSubclass(((NrxObject*)Nr_m)->type_info, &Nrti_NrM2x4Nira6Parser10CreateDecl)) && NrxStringEq(((NrM2x4Nira6Parser10CreateDecl*)(((NrM2x4Nira6Parser10CreateDecl*)(Nr_m))))->Nr_name, Nr_name))) {
             NrM2x4Nira6Parser10CreateDecl* Nry__rc_t3663 = ((NrM2x4Nira6Parser10CreateDecl*)NrxRetain(((NrM2x4Nira6Parser10CreateDecl*)(Nr_m))));
             NrxRelease(Nr_m);
             NrrrAM2x4Nira6Parser4Node(Nry__rc_t3662);
             NrxRelease(Nr_scope);
-            Nrrr6String(Nr_name);
             NrxRelease(Nr_cl);
             return Nry__rc_t3663;
         }
@@ -52722,12 +52105,60 @@ NrM2x4Nira6Parser10CreateDecl* NrmM2x4Nira8Analyzer13PassTypeCheck_findAltCreate
             NrxRelease(Nr_gt);
         }
         if ((((Nr_baseSym != NULL) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym)->Nr_declNode != NULL)) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym)->Nr_declNode != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym)->Nr_declNode)->type_info, &Nrti_NrM2x4Nira6Parser9ClassDecl)))) {
-            NrM2x4Nira6Parser10CreateDecl* Nry__rc_t3665 = NrmM2x4Nira8Analyzer13PassTypeCheck_findAltCreateInClass((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, ((NrM2x4Nira6Parser9ClassDecl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym)->Nr_declNode)), Nr_name, Nr_scope);
+            NrM2x4Nira6Parser10CreateDecl* Nry__rc_t3665 = NrmM2x4Nira8Analyzer13PassTypeCheck_findCreateInClass((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, ((NrM2x4Nira6Parser9ClassDecl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym)->Nr_declNode)), Nr_scope);
+            NrxRelease(Nr_baseSym);
+            NrxRelease(Nr_scope);
+            NrxRelease(Nr_cl);
+            return Nry__rc_t3665;
+        }
+        NrxRelease(Nr_baseSym);
+    }
+    NrxRelease(Nr_scope);
+    NrxRelease(Nr_cl);
+    return NULL;
+}
+
+NrM2x4Nira6Parser10CreateDecl* NrmM2x4Nira8Analyzer13PassTypeCheck_findAltCreateInClass(NrM2x4Nira8Analyzer13PassTypeCheck* Nr_self, NrM2x4Nira6Parser9ClassDecl* Nr_cl, Nr_String Nr_name, NrM2x4Nira8Analyzer5Scope* Nr_scope) {
+    Nr_cl = ((NrM2x4Nira6Parser9ClassDecl*)NrxRetain(Nr_cl));
+    Nr_name = Nrra6String(Nr_name);
+    Nr_scope = ((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_scope));
+    NrAM2x4Nira6Parser4Node Nry__rc_t3666 = NrraAM2x4Nira6Parser4Node(((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_members);
+    NrAM2x4Nira6Parser4Node NryTmp851 = Nry__rc_t3666;
+    Nr_Int NryTmp852 = NrAM2x4Nira6Parser4Node_count(NryTmp851);
+    for (Nr_Int NryTmp853 = 0; NryTmp853 < NryTmp852; NryTmp853++) {
+        NrM2x4Nira6Parser4Node* Nr_m = ((NrM2x4Nira6Parser4Node*)NrxRetain(NryTmp851.heap->items[NryTmp853]));
+        if (((Nr_m != NULL && NrxIsSubclass(((NrxObject*)Nr_m)->type_info, &Nrti_NrM2x4Nira6Parser10CreateDecl)) && NrxStringEq(((NrM2x4Nira6Parser10CreateDecl*)(((NrM2x4Nira6Parser10CreateDecl*)(Nr_m))))->Nr_name, Nr_name))) {
+            NrM2x4Nira6Parser10CreateDecl* Nry__rc_t3667 = ((NrM2x4Nira6Parser10CreateDecl*)NrxRetain(((NrM2x4Nira6Parser10CreateDecl*)(Nr_m))));
+            NrxRelease(Nr_m);
+            NrrrAM2x4Nira6Parser4Node(Nry__rc_t3666);
+            NrxRelease(Nr_scope);
+            Nrrr6String(Nr_name);
+            NrxRelease(Nr_cl);
+            return Nry__rc_t3667;
+        }
+        NrxRelease(Nr_m);
+    }
+    NrrrAM2x4Nira6Parser4Node(Nry__rc_t3666);
+    if ((((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_baseType != NULL)) {
+        NrM2x4Nira8Analyzer10SymbolInfo* Nr_baseSym = NrmM2x4Nira8Analyzer15AnalyzerContext_resolveTypeSymbol((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_baseType)->Nr_type, Nr_scope);
+        if ((((Nr_baseSym != NULL) && (((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_baseType)->Nr_type != NULL)) && (((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_baseType)->Nr_type != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_baseType)->Nr_type)->type_info, &Nrti_NrM2x4Nira6Parser11GenericType)))) {
+            NrM2x4Nira6Parser11GenericType* Nr_gt = ((NrM2x4Nira6Parser11GenericType*)NrxRetain(((NrM2x4Nira6Parser11GenericType*)(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_baseType)->Nr_type))));
+            NrM2x4Nira8Analyzer10SymbolInfo* Nr_matBase = NrmM2x4Nira8Analyzer13PassTypeCheck_materializeType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_baseSym, ((NrM2x4Nira6Parser11GenericType*)Nr_gt)->Nr_args, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_baseType)->Nr_range);
+            if ((Nr_matBase != NULL)) {
+                NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3668 = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(Nr_matBase));
+                NrxRelease(Nr_baseSym);
+                Nr_baseSym = Nry__rc_t3668;
+            }
+            NrxRelease(Nr_matBase);
+            NrxRelease(Nr_gt);
+        }
+        if ((((Nr_baseSym != NULL) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym)->Nr_declNode != NULL)) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym)->Nr_declNode != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym)->Nr_declNode)->type_info, &Nrti_NrM2x4Nira6Parser9ClassDecl)))) {
+            NrM2x4Nira6Parser10CreateDecl* Nry__rc_t3669 = NrmM2x4Nira8Analyzer13PassTypeCheck_findAltCreateInClass((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, ((NrM2x4Nira6Parser9ClassDecl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym)->Nr_declNode)), Nr_name, Nr_scope);
             NrxRelease(Nr_baseSym);
             NrxRelease(Nr_scope);
             Nrrr6String(Nr_name);
             NrxRelease(Nr_cl);
-            return Nry__rc_t3665;
+            return Nry__rc_t3669;
         }
         NrxRelease(Nr_baseSym);
     }
@@ -52740,22 +52171,22 @@ NrM2x4Nira6Parser10CreateDecl* NrmM2x4Nira8Analyzer13PassTypeCheck_findAltCreate
 NrM2x4Nira6Parser10CreateDecl* NrmM2x4Nira8Analyzer13PassTypeCheck_findAltCreateInStruct(NrM2x4Nira8Analyzer13PassTypeCheck* Nr_self, NrM2x4Nira6Parser10StructDecl* Nr_st, Nr_String Nr_name) {
     Nr_st = ((NrM2x4Nira6Parser10StructDecl*)NrxRetain(Nr_st));
     Nr_name = Nrra6String(Nr_name);
-    NrAM2x4Nira6Parser4Node Nry__rc_t3666 = NrraAM2x4Nira6Parser4Node(((NrM2x4Nira6Parser10StructDecl*)Nr_st)->Nr_members);
-    NrAM2x4Nira6Parser4Node NryTmp854 = Nry__rc_t3666;
+    NrAM2x4Nira6Parser4Node Nry__rc_t3670 = NrraAM2x4Nira6Parser4Node(((NrM2x4Nira6Parser10StructDecl*)Nr_st)->Nr_members);
+    NrAM2x4Nira6Parser4Node NryTmp854 = Nry__rc_t3670;
     Nr_Int NryTmp855 = NrAM2x4Nira6Parser4Node_count(NryTmp854);
     for (Nr_Int NryTmp856 = 0; NryTmp856 < NryTmp855; NryTmp856++) {
         NrM2x4Nira6Parser4Node* Nr_m = ((NrM2x4Nira6Parser4Node*)NrxRetain(NryTmp854.heap->items[NryTmp856]));
         if (((Nr_m != NULL && NrxIsSubclass(((NrxObject*)Nr_m)->type_info, &Nrti_NrM2x4Nira6Parser10CreateDecl)) && NrxStringEq(((NrM2x4Nira6Parser10CreateDecl*)(((NrM2x4Nira6Parser10CreateDecl*)(Nr_m))))->Nr_name, Nr_name))) {
-            NrM2x4Nira6Parser10CreateDecl* Nry__rc_t3667 = ((NrM2x4Nira6Parser10CreateDecl*)NrxRetain(((NrM2x4Nira6Parser10CreateDecl*)(Nr_m))));
+            NrM2x4Nira6Parser10CreateDecl* Nry__rc_t3671 = ((NrM2x4Nira6Parser10CreateDecl*)NrxRetain(((NrM2x4Nira6Parser10CreateDecl*)(Nr_m))));
             NrxRelease(Nr_m);
-            NrrrAM2x4Nira6Parser4Node(Nry__rc_t3666);
+            NrrrAM2x4Nira6Parser4Node(Nry__rc_t3670);
             Nrrr6String(Nr_name);
             NrxRelease(Nr_st);
-            return Nry__rc_t3667;
+            return Nry__rc_t3671;
         }
         NrxRelease(Nr_m);
     }
-    NrrrAM2x4Nira6Parser4Node(Nry__rc_t3666);
+    NrrrAM2x4Nira6Parser4Node(Nry__rc_t3670);
     Nrrr6String(Nr_name);
     NrxRelease(Nr_st);
     return NULL;
@@ -52796,12 +52227,12 @@ Nr_Bool NrmM2x4Nira8Analyzer13PassTypeCheck_checkCreateArgs(NrM2x4Nira8Analyzer1
         if (((Nr_i < Nr_maxArgs) && (((NrM2x4Nira6Parser9FuncParam*)NrAM2x4Nira6Parser9FuncParam_get(((NrM2x4Nira6Parser10CreateDecl*)Nr_cr)->Nr_params, Nr_i))->Nr_typeLiteral != NULL))) {
             NrM2x4Nira6Parser11TypeLiteral* Nr_tl = ((NrM2x4Nira6Parser11TypeLiteral*)NrxRetain(((NrM2x4Nira6Parser9FuncParam*)NrAM2x4Nira6Parser9FuncParam_get(((NrM2x4Nira6Parser10CreateDecl*)Nr_cr)->Nr_params, Nr_i))->Nr_typeLiteral));
             if ((Nr_tl != NULL)) {
-                NrM2x4Nira6Parser4Type* Nry__rc_t3668 = NrmM2x4Nira8Analyzer15AnalyzerContext_substituteType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_tl)->Nr_type, Nr_bindings);
+                NrM2x4Nira6Parser4Type* Nry__rc_t3672 = NrmM2x4Nira8Analyzer15AnalyzerContext_substituteType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_tl)->Nr_type, Nr_bindings);
                 NrxRelease(Nr_exp);
-                Nr_exp = Nry__rc_t3668;
-                NrM2x4Nira6Parser4Type* Nry__rc_t3669 = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_exp, Nr_scope);
+                Nr_exp = Nry__rc_t3672;
+                NrM2x4Nira6Parser4Type* Nry__rc_t3673 = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_exp, Nr_scope);
                 NrxRelease(Nr_exp);
-                Nr_exp = Nry__rc_t3669;
+                Nr_exp = Nry__rc_t3673;
             }
             NrxRelease(Nr_tl);
         }
@@ -52821,12 +52252,12 @@ Nr_Bool NrmM2x4Nira8Analyzer13PassTypeCheck_checkCreateArgs(NrM2x4Nira8Analyzer1
     if (((NrAM2x4Nira6Parser4Node_count(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args) < Nr_minArgs) || (NrAM2x4Nira6Parser4Node_count(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args) > Nr_maxArgs))) {
         NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_call)->Nr_range, NrxConstString("incorrect number of arguments in constructor call", 49ULL));
     }
-    Nr_Bool Nry__rc_t3670 = ((NrM2x4Nira6Parser10CreateDecl*)Nr_cr)->Nr_canThrow;
+    Nr_Bool Nry__rc_t3674 = ((NrM2x4Nira6Parser10CreateDecl*)Nr_cr)->Nr_canThrow;
     NrrrH6StringM2x4Nira6Parser4Type(Nr_bindings);
     NrxRelease(Nr_call);
     NrxRelease(Nr_cr);
     NrxRelease(Nr_scope);
-    return Nry__rc_t3670;
+    return Nry__rc_t3674;
 }
 
 Nr_Bool NrmM2x4Nira8Analyzer13PassTypeCheck_checkConstructorArgs(NrM2x4Nira8Analyzer13PassTypeCheck* Nr_self, NrM2x4Nira8Analyzer5Scope* Nr_scope, NrM2x4Nira6Parser9ClassDecl* Nr_cl, NrM2x4Nira6Parser4Call* Nr_call, NrH6StringM2x4Nira6Parser4Type Nr_bindings) {
@@ -52834,14 +52265,14 @@ Nr_Bool NrmM2x4Nira8Analyzer13PassTypeCheck_checkConstructorArgs(NrM2x4Nira8Anal
     Nr_cl = ((NrM2x4Nira6Parser9ClassDecl*)NrxRetain(Nr_cl));
     Nr_call = ((NrM2x4Nira6Parser4Call*)NrxRetain(Nr_call));
     Nr_bindings = NrraH6StringM2x4Nira6Parser4Type(Nr_bindings);
-    NrM2x4Nira6Parser10CreateDecl* Nry__rc_t3671 = NrmM2x4Nira8Analyzer13PassTypeCheck_findCreateInClass((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_cl, Nr_scope);
-    Nr_Bool Nry__rc_t3672 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkCreateArgs((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nry__rc_t3671, Nr_call, Nr_bindings);
-    NrxRelease(Nry__rc_t3671);
+    NrM2x4Nira6Parser10CreateDecl* Nry__rc_t3675 = NrmM2x4Nira8Analyzer13PassTypeCheck_findCreateInClass((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_cl, Nr_scope);
+    Nr_Bool Nry__rc_t3676 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkCreateArgs((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nry__rc_t3675, Nr_call, Nr_bindings);
+    NrxRelease(Nry__rc_t3675);
     NrrrH6StringM2x4Nira6Parser4Type(Nr_bindings);
     NrxRelease(Nr_call);
     NrxRelease(Nr_cl);
     NrxRelease(Nr_scope);
-    return Nry__rc_t3672;
+    return Nry__rc_t3676;
 }
 
 Nr_Bool NrmM2x4Nira8Analyzer13PassTypeCheck_checkStructConstructorArgs(NrM2x4Nira8Analyzer13PassTypeCheck* Nr_self, NrM2x4Nira8Analyzer5Scope* Nr_scope, NrM2x4Nira6Parser10StructDecl* Nr_st, NrM2x4Nira6Parser4Call* Nr_call, NrH6StringM2x4Nira6Parser4Type Nr_bindings, Nr_Bool Nr_isForeign) {
@@ -52851,15 +52282,15 @@ Nr_Bool NrmM2x4Nira8Analyzer13PassTypeCheck_checkStructConstructorArgs(NrM2x4Nir
     Nr_bindings = NrraH6StringM2x4Nira6Parser4Type(Nr_bindings);
     NrM2x4Nira6Parser10CreateDecl* Nr_cr = NULL;
     NrAM2x4Nira6Parser4Decl Nr_fields = ((NrAM2x4Nira6Parser4Decl){ .heap = NULL });
-    NrAM2x4Nira6Parser4Node Nry__rc_t3673 = NrraAM2x4Nira6Parser4Node(((NrM2x4Nira6Parser10StructDecl*)Nr_st)->Nr_members);
-    NrAM2x4Nira6Parser4Node NryTmp857 = Nry__rc_t3673;
+    NrAM2x4Nira6Parser4Node Nry__rc_t3677 = NrraAM2x4Nira6Parser4Node(((NrM2x4Nira6Parser10StructDecl*)Nr_st)->Nr_members);
+    NrAM2x4Nira6Parser4Node NryTmp857 = Nry__rc_t3677;
     Nr_Int NryTmp858 = NrAM2x4Nira6Parser4Node_count(NryTmp857);
     for (Nr_Int NryTmp859 = 0; NryTmp859 < NryTmp858; NryTmp859++) {
         NrM2x4Nira6Parser4Node* Nr_m = ((NrM2x4Nira6Parser4Node*)NrxRetain(NryTmp857.heap->items[NryTmp859]));
         if (((Nr_m != NULL && NrxIsSubclass(((NrxObject*)Nr_m)->type_info, &Nrti_NrM2x4Nira6Parser10CreateDecl)) && (NrxStringCount(((NrM2x4Nira6Parser10CreateDecl*)(((NrM2x4Nira6Parser10CreateDecl*)(Nr_m))))->Nr_name) == 0LL))) {
-            NrM2x4Nira6Parser10CreateDecl* Nry__rc_t3674 = ((NrM2x4Nira6Parser10CreateDecl*)NrxRetain(((NrM2x4Nira6Parser10CreateDecl*)(Nr_m))));
+            NrM2x4Nira6Parser10CreateDecl* Nry__rc_t3678 = ((NrM2x4Nira6Parser10CreateDecl*)NrxRetain(((NrM2x4Nira6Parser10CreateDecl*)(Nr_m))));
             NrxRelease(Nr_cr);
-            Nr_cr = Nry__rc_t3674;
+            Nr_cr = Nry__rc_t3678;
             NrxRelease(Nr_m);
             break;
         }
@@ -52868,7 +52299,7 @@ Nr_Bool NrmM2x4Nira8Analyzer13PassTypeCheck_checkStructConstructorArgs(NrM2x4Nir
         }
         NrxRelease(Nr_m);
     }
-    NrrrAM2x4Nira6Parser4Node(Nry__rc_t3673);
+    NrrrAM2x4Nira6Parser4Node(Nry__rc_t3677);
     if ((((Nr_cr == NULL) && Nr_isForeign) && (NrAM2x4Nira6Parser4Node_count(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args) > 0LL))) {
         if ((NrAM2x4Nira6Parser4Node_count(((NrM2x4Nira6Parser4Call*)Nr_call)->Nr_args) > NrAM2x4Nira6Parser4Decl_count(Nr_fields))) {
             NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_call)->Nr_range, NrxConstString("too many arguments in foreign struct initializer", 48ULL));
@@ -52879,14 +52310,14 @@ Nr_Bool NrmM2x4Nira8Analyzer13PassTypeCheck_checkStructConstructorArgs(NrM2x4Nir
             if ((Nr_i < NrAM2x4Nira6Parser4Decl_count(Nr_fields))) {
                 NrM2x4Nira6Parser4Decl* Nr_fld = ((NrM2x4Nira6Parser4Decl*)NrxRetain(NrAM2x4Nira6Parser4Decl_get(Nr_fields, Nr_i)));
                 if ((((NrM2x4Nira6Parser4Node*)Nr_fld)->Nr_type != NULL)) {
-                    NrM2x4Nira6Parser4Type* Nry__rc_t3675 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser4Node*)Nr_fld)->Nr_type));
+                    NrM2x4Nira6Parser4Type* Nry__rc_t3679 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser4Node*)Nr_fld)->Nr_type));
                     NrxRelease(Nr_exp);
-                    Nr_exp = Nry__rc_t3675;
+                    Nr_exp = Nry__rc_t3679;
                 } else {
                     if ((((NrM2x4Nira6Parser4Decl*)Nr_fld)->Nr_typeLiteral != NULL)) {
-                        NrM2x4Nira6Parser4Type* Nry__rc_t3676 = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser4Decl*)Nr_fld)->Nr_typeLiteral)->Nr_type, Nr_scope);
+                        NrM2x4Nira6Parser4Type* Nry__rc_t3680 = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser4Decl*)Nr_fld)->Nr_typeLiteral)->Nr_type, Nr_scope);
                         NrxRelease(Nr_exp);
-                        Nr_exp = Nry__rc_t3676;
+                        Nr_exp = Nry__rc_t3680;
                     }
                 }
                 NrxRelease(Nr_fld);
@@ -52912,14 +52343,14 @@ Nr_Bool NrmM2x4Nira8Analyzer13PassTypeCheck_checkStructConstructorArgs(NrM2x4Nir
         NrxRelease(Nr_scope);
         return 0;
     }
-    Nr_Bool Nry__rc_t3677 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkCreateArgs((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_cr, Nr_call, Nr_bindings);
+    Nr_Bool Nry__rc_t3681 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkCreateArgs((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_cr, Nr_call, Nr_bindings);
     NrrrAM2x4Nira6Parser4Decl(Nr_fields);
     NrxRelease(Nr_cr);
     NrrrH6StringM2x4Nira6Parser4Type(Nr_bindings);
     NrxRelease(Nr_call);
     NrxRelease(Nr_st);
     NrxRelease(Nr_scope);
-    return Nry__rc_t3677;
+    return Nry__rc_t3681;
 }
 
 NrM2x4Nira6Parser8FuncDecl* NrmM2x4Nira8Analyzer13PassTypeCheck_findFuncDeclForCallee(NrM2x4Nira8Analyzer13PassTypeCheck* Nr_self, NrM2x4Nira8Analyzer5Scope* Nr_scope, NrM2x4Nira6Parser4Node* Nr_callee) {
@@ -52932,19 +52363,19 @@ NrM2x4Nira6Parser8FuncDecl* NrmM2x4Nira8Analyzer13PassTypeCheck_findFuncDeclForC
     }
     NrM2x4Nira6Parser4Node* Nr_target = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_callee));
     if ((Nr_target != NULL && NrxIsSubclass(((NrxObject*)Nr_target)->type_info, &Nrti_NrM2x4Nira6Parser11GenericArgs))) {
-        NrM2x4Nira6Parser4Node* Nry__rc_t3678 = ((NrM2x4Nira6Parser4Node*)NrxRetain(((NrM2x4Nira6Parser11GenericArgs*)(((NrM2x4Nira6Parser11GenericArgs*)(Nr_target))))->Nr_target));
+        NrM2x4Nira6Parser4Node* Nry__rc_t3682 = ((NrM2x4Nira6Parser4Node*)NrxRetain(((NrM2x4Nira6Parser11GenericArgs*)(((NrM2x4Nira6Parser11GenericArgs*)(Nr_target))))->Nr_target));
         NrxRelease(Nr_target);
-        Nr_target = Nry__rc_t3678;
+        Nr_target = Nry__rc_t3682;
     }
     if ((Nr_target != NULL && NrxIsSubclass(((NrxObject*)Nr_target)->type_info, &Nrti_NrM2x4Nira6Parser2ID))) {
         NrM2x4Nira8Analyzer10SymbolInfo* Nr_sym = NrmM2x4Nira8Analyzer15AnalyzerContext_lookupSymbol((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_scope, ((NrM2x4Nira6Parser2ID*)((NrM2x4Nira6Parser2ID*)(Nr_target)))->Nr_symbol);
         if ((((Nr_sym != NULL) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_declNode != NULL)) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_declNode != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_declNode)->type_info, &Nrti_NrM2x4Nira6Parser8FuncDecl)))) {
-            NrM2x4Nira6Parser8FuncDecl* Nry__rc_t3679 = ((NrM2x4Nira6Parser8FuncDecl*)NrxRetain(((NrM2x4Nira6Parser8FuncDecl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_declNode))));
+            NrM2x4Nira6Parser8FuncDecl* Nry__rc_t3683 = ((NrM2x4Nira6Parser8FuncDecl*)NrxRetain(((NrM2x4Nira6Parser8FuncDecl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_declNode))));
             NrxRelease(Nr_sym);
             NrxRelease(Nr_target);
             NrxRelease(Nr_callee);
             NrxRelease(Nr_scope);
-            return Nry__rc_t3679;
+            return Nry__rc_t3683;
         }
         NrxRelease(Nr_sym);
     } else {
@@ -52953,13 +52384,13 @@ NrM2x4Nira6Parser8FuncDecl* NrmM2x4Nira8Analyzer13PassTypeCheck_findFuncDeclForC
             if ((Nr_modScope != NULL)) {
                 NrM2x4Nira8Analyzer10SymbolInfo* Nr_sym = NrmM2x4Nira8Analyzer5Scope_lookupLocal((NrM2x4Nira8Analyzer5Scope*)Nr_modScope, ((NrM2x4Nira6Parser12MemberAccess*)((NrM2x4Nira6Parser12MemberAccess*)(Nr_target)))->Nr_member);
                 if ((((Nr_sym != NULL) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_declNode != NULL)) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_declNode != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_declNode)->type_info, &Nrti_NrM2x4Nira6Parser8FuncDecl)))) {
-                    NrM2x4Nira6Parser8FuncDecl* Nry__rc_t3680 = ((NrM2x4Nira6Parser8FuncDecl*)NrxRetain(((NrM2x4Nira6Parser8FuncDecl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_declNode))));
+                    NrM2x4Nira6Parser8FuncDecl* Nry__rc_t3684 = ((NrM2x4Nira6Parser8FuncDecl*)NrxRetain(((NrM2x4Nira6Parser8FuncDecl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_declNode))));
                     NrxRelease(Nr_sym);
                     NrxRelease(Nr_modScope);
                     NrxRelease(Nr_target);
                     NrxRelease(Nr_callee);
                     NrxRelease(Nr_scope);
-                    return Nry__rc_t3680;
+                    return Nry__rc_t3684;
                 }
                 NrxRelease(Nr_sym);
             }
@@ -52968,7 +52399,7 @@ NrM2x4Nira6Parser8FuncDecl* NrmM2x4Nira8Analyzer13PassTypeCheck_findFuncDeclForC
             if ((Nr_typeSym != NULL)) {
                 NrM2x4Nira8Analyzer10SymbolInfo* Nr_mem = NrmM2x4Nira8Analyzer15AnalyzerContext_lookupMemberInType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_typeSym, ((NrM2x4Nira6Parser12MemberAccess*)((NrM2x4Nira6Parser12MemberAccess*)(Nr_target)))->Nr_member);
                 if ((((Nr_mem != NULL) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_mem)->Nr_declNode != NULL)) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_mem)->Nr_declNode != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_mem)->Nr_declNode)->type_info, &Nrti_NrM2x4Nira6Parser8FuncDecl)))) {
-                    NrM2x4Nira6Parser8FuncDecl* Nry__rc_t3681 = ((NrM2x4Nira6Parser8FuncDecl*)NrxRetain(((NrM2x4Nira6Parser8FuncDecl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_mem)->Nr_declNode))));
+                    NrM2x4Nira6Parser8FuncDecl* Nry__rc_t3685 = ((NrM2x4Nira6Parser8FuncDecl*)NrxRetain(((NrM2x4Nira6Parser8FuncDecl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_mem)->Nr_declNode))));
                     NrxRelease(Nr_mem);
                     NrxRelease(Nr_typeSym);
                     NrxRelease(Nr_targetT);
@@ -52976,7 +52407,7 @@ NrM2x4Nira6Parser8FuncDecl* NrmM2x4Nira8Analyzer13PassTypeCheck_findFuncDeclForC
                     NrxRelease(Nr_target);
                     NrxRelease(Nr_callee);
                     NrxRelease(Nr_scope);
-                    return Nry__rc_t3681;
+                    return Nry__rc_t3685;
                 }
                 NrxRelease(Nr_mem);
             }
@@ -52996,47 +52427,47 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkSubscript(NrM2x
     Nr_sub = ((NrM2x4Nira6Parser9Subscript*)NrxRetain(Nr_sub));
     Nr_orig = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
     NrM2x4Nira6Parser4Node* Nr_target = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser9Subscript*)Nr_sub)->Nr_target, NULL);
-    NrM2x4Nira6Parser4Node* Nry__rc_t3682 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_target));
+    NrM2x4Nira6Parser4Node* Nry__rc_t3686 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_target));
     NrxRelease(((NrM2x4Nira6Parser9Subscript*)Nr_sub)->Nr_target);
-    ((NrM2x4Nira6Parser9Subscript*)Nr_sub)->Nr_target = Nry__rc_t3682;
+    ((NrM2x4Nira6Parser9Subscript*)Nr_sub)->Nr_target = Nry__rc_t3686;
     NrM2x4Nira6Parser4Type* Nr_tt = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
     if ((((NrM2x4Nira6Parser4Node*)Nr_target)->Nr_type != NULL)) {
         NrM2x4Nira6Parser4Type* Nr_ct = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_target)->Nr_type, Nr_scope);
         if ((Nr_ct != NULL)) {
-            NrM2x4Nira6Parser4Type* Nry__rc_t3683 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_ct));
+            NrM2x4Nira6Parser4Type* Nry__rc_t3687 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_ct));
             NrxRelease(Nr_tt);
-            Nr_tt = Nry__rc_t3683;
+            Nr_tt = Nry__rc_t3687;
         }
         NrxRelease(Nr_ct);
     }
     if ((Nr_tt != NULL && NrxIsSubclass(((NrxObject*)Nr_tt)->type_info, &Nrti_NrM2x4Nira6Parser11UnknownType))) {
-        NrM2x4Nira6Parser4Node* Nry__rc_t3684 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser9Subscript*)Nr_sub)->Nr_index, NULL);
+        NrM2x4Nira6Parser4Node* Nry__rc_t3688 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser9Subscript*)Nr_sub)->Nr_index, NULL);
         NrxRelease(((NrM2x4Nira6Parser9Subscript*)Nr_sub)->Nr_index);
-        ((NrM2x4Nira6Parser9Subscript*)Nr_sub)->Nr_index = Nry__rc_t3684;
-        NrM2x4Nira6Parser4Type* Nry__rc_t3685 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
+        ((NrM2x4Nira6Parser9Subscript*)Nr_sub)->Nr_index = Nry__rc_t3688;
+        NrM2x4Nira6Parser4Type* Nry__rc_t3689 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
         NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3685;
-        NrM2x4Nira6Parser4Node* Nry__rc_t3686 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3689;
+        NrM2x4Nira6Parser4Node* Nry__rc_t3690 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
         NrxRelease(Nr_tt);
         NrxRelease(Nr_target);
         NrxRelease(Nr_orig);
         NrxRelease(Nr_sub);
         NrxRelease(Nr_scope);
-        return Nry__rc_t3686;
+        return Nry__rc_t3690;
     }
     if (NrmM2x4Nira8Analyzer15AnalyzerContext_isArrayType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_tt)) {
         NrM2x4Nira6Parser4Type* Nr_arrElem = NrmM2x4Nira8Analyzer15AnalyzerContext_getArrayElement((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_tt);
         NrM2x4Nira6Parser4Node* Nr_idxNode = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser9Subscript*)Nr_sub)->Nr_index, ((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeInt);
-        NrM2x4Nira6Parser4Node* Nry__rc_t3687 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_idxNode));
+        NrM2x4Nira6Parser4Node* Nry__rc_t3691 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_idxNode));
         NrxRelease(((NrM2x4Nira6Parser9Subscript*)Nr_sub)->Nr_index);
-        ((NrM2x4Nira6Parser9Subscript*)Nr_sub)->Nr_index = Nry__rc_t3687;
+        ((NrM2x4Nira6Parser9Subscript*)Nr_sub)->Nr_index = Nry__rc_t3691;
         if ((!NrmM2x4Nira8Analyzer15AnalyzerContext_isAssignable((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeInt, ((NrM2x4Nira6Parser4Node*)Nr_idxNode)->Nr_type, Nr_idxNode))) {
             NrmM2x4Nira8Analyzer13PassTypeCheck_reportTypeMismatch((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, ((NrM2x4Nira6Parser4Node*)Nr_idxNode)->Nr_range, ((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeInt, ((NrM2x4Nira6Parser4Node*)Nr_idxNode)->Nr_type);
         }
-        NrM2x4Nira6Parser4Type* Nry__rc_t3688 = ((Nr_arrElem != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_arrElem)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown)))));
+        NrM2x4Nira6Parser4Type* Nry__rc_t3692 = ((Nr_arrElem != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_arrElem)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown)))));
         NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3688;
-        NrM2x4Nira6Parser4Node* Nry__rc_t3689 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3692;
+        NrM2x4Nira6Parser4Node* Nry__rc_t3693 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
         NrxRelease(Nr_idxNode);
         NrxRelease(Nr_arrElem);
         NrxRelease(Nr_tt);
@@ -53044,22 +52475,22 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkSubscript(NrM2x
         NrxRelease(Nr_orig);
         NrxRelease(Nr_sub);
         NrxRelease(Nr_scope);
-        return Nry__rc_t3689;
+        return Nry__rc_t3693;
     }
     if (NrmM2x4Nira8Analyzer15AnalyzerContext_isHashTableType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_tt)) {
         NrM2x4Nira6Parser4Type* Nr_htKey = NrmM2x4Nira8Analyzer15AnalyzerContext_getHashTableKey((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_tt);
         NrM2x4Nira6Parser4Type* Nr_htVal = NrmM2x4Nira8Analyzer15AnalyzerContext_getHashTableValue((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_tt);
         NrM2x4Nira6Parser4Node* Nr_idxNode = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser9Subscript*)Nr_sub)->Nr_index, Nr_htKey);
-        NrM2x4Nira6Parser4Node* Nry__rc_t3690 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_idxNode));
+        NrM2x4Nira6Parser4Node* Nry__rc_t3694 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_idxNode));
         NrxRelease(((NrM2x4Nira6Parser9Subscript*)Nr_sub)->Nr_index);
-        ((NrM2x4Nira6Parser9Subscript*)Nr_sub)->Nr_index = Nry__rc_t3690;
+        ((NrM2x4Nira6Parser9Subscript*)Nr_sub)->Nr_index = Nry__rc_t3694;
         if ((!NrmM2x4Nira8Analyzer15AnalyzerContext_isAssignable((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_htKey, ((NrM2x4Nira6Parser4Node*)Nr_idxNode)->Nr_type, Nr_idxNode))) {
             NrmM2x4Nira8Analyzer13PassTypeCheck_reportTypeMismatch((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, ((NrM2x4Nira6Parser4Node*)Nr_idxNode)->Nr_range, Nr_htKey, ((NrM2x4Nira6Parser4Node*)Nr_idxNode)->Nr_type);
         }
-        NrM2x4Nira6Parser4Type* Nry__rc_t3691 = ((Nr_htVal != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_htVal)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown)))));
+        NrM2x4Nira6Parser4Type* Nry__rc_t3695 = ((Nr_htVal != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_htVal)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown)))));
         NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3691;
-        NrM2x4Nira6Parser4Node* Nry__rc_t3692 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3695;
+        NrM2x4Nira6Parser4Node* Nry__rc_t3696 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
         NrxRelease(Nr_idxNode);
         NrxRelease(Nr_htVal);
         NrxRelease(Nr_htKey);
@@ -53068,64 +52499,64 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkSubscript(NrM2x
         NrxRelease(Nr_orig);
         NrxRelease(Nr_sub);
         NrxRelease(Nr_scope);
-        return Nry__rc_t3692;
+        return Nry__rc_t3696;
     }
     if (NrmM2x4Nira8Analyzer15AnalyzerContext_typeEquals((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_tt, ((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeString)) {
         NrM2x4Nira6Parser4Node* Nr_idxNode = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser9Subscript*)Nr_sub)->Nr_index, ((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeInt);
-        NrM2x4Nira6Parser4Node* Nry__rc_t3693 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_idxNode));
+        NrM2x4Nira6Parser4Node* Nry__rc_t3697 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_idxNode));
         NrxRelease(((NrM2x4Nira6Parser9Subscript*)Nr_sub)->Nr_index);
-        ((NrM2x4Nira6Parser9Subscript*)Nr_sub)->Nr_index = Nry__rc_t3693;
+        ((NrM2x4Nira6Parser9Subscript*)Nr_sub)->Nr_index = Nry__rc_t3697;
         if ((!NrmM2x4Nira8Analyzer15AnalyzerContext_isAssignable((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeInt, ((NrM2x4Nira6Parser4Node*)Nr_idxNode)->Nr_type, Nr_idxNode))) {
             NrmM2x4Nira8Analyzer13PassTypeCheck_reportTypeMismatch((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, ((NrM2x4Nira6Parser4Node*)Nr_idxNode)->Nr_range, ((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeInt, ((NrM2x4Nira6Parser4Node*)Nr_idxNode)->Nr_type);
         }
-        NrM2x4Nira6Parser4Type* Nry__rc_t3694 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeByte));
+        NrM2x4Nira6Parser4Type* Nry__rc_t3698 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeByte));
         NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3694;
-        NrM2x4Nira6Parser4Node* Nry__rc_t3695 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3698;
+        NrM2x4Nira6Parser4Node* Nry__rc_t3699 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
         NrxRelease(Nr_idxNode);
         NrxRelease(Nr_tt);
         NrxRelease(Nr_target);
         NrxRelease(Nr_orig);
         NrxRelease(Nr_sub);
         NrxRelease(Nr_scope);
-        return Nry__rc_t3695;
+        return Nry__rc_t3699;
     }
     if ((Nr_tt != NULL && NrxIsSubclass(((NrxObject*)Nr_tt)->type_info, &Nrti_NrM2x4Nira6Parser11GenericType))) {
         if ((((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_tt)))->Nr_baseType != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_tt)))->Nr_baseType)->type_info, &Nrti_NrM2x4Nira6Parser10MemberType))) {
             NrM2x4Nira6Parser10MemberType* Nr_mt = ((NrM2x4Nira6Parser10MemberType*)NrxRetain(((NrM2x4Nira6Parser10MemberType*)(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_tt)))->Nr_baseType))));
             if (((((((NrM2x4Nira6Parser10MemberType*)Nr_mt)->Nr_baseType != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira6Parser10MemberType*)Nr_mt)->Nr_baseType)->type_info, &Nrti_NrM2x4Nira6Parser8UnitType)) && NrxStringEq(((NrM2x4Nira6Parser8UnitType*)((NrM2x4Nira6Parser8UnitType*)(((NrM2x4Nira6Parser10MemberType*)Nr_mt)->Nr_baseType)))->Nr_symbol, NrxConstString("C", 1ULL))) && NrxStringEq(((NrM2x4Nira6Parser10MemberType*)Nr_mt)->Nr_member, NrxConstString("Array", 5ULL))) && (NrAM2x4Nira6Parser4Type_count(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_tt)))->Nr_args) >= 1LL))) {
-                NrM2x4Nira6Parser4Node* Nry__rc_t3696 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser9Subscript*)Nr_sub)->Nr_index, ((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeInt);
+                NrM2x4Nira6Parser4Node* Nry__rc_t3700 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser9Subscript*)Nr_sub)->Nr_index, ((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeInt);
                 NrxRelease(((NrM2x4Nira6Parser9Subscript*)Nr_sub)->Nr_index);
-                ((NrM2x4Nira6Parser9Subscript*)Nr_sub)->Nr_index = Nry__rc_t3696;
-                NrM2x4Nira6Parser4Type* Nry__rc_t3697 = ((NrM2x4Nira6Parser4Type*)NrxRetain(NrAM2x4Nira6Parser4Type_get(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_tt)))->Nr_args, 0LL)));
+                ((NrM2x4Nira6Parser9Subscript*)Nr_sub)->Nr_index = Nry__rc_t3700;
+                NrM2x4Nira6Parser4Type* Nry__rc_t3701 = ((NrM2x4Nira6Parser4Type*)NrxRetain(NrAM2x4Nira6Parser4Type_get(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_tt)))->Nr_args, 0LL)));
                 NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-                ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3697;
-                NrM2x4Nira6Parser4Node* Nry__rc_t3698 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+                ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3701;
+                NrM2x4Nira6Parser4Node* Nry__rc_t3702 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
                 NrxRelease(Nr_mt);
                 NrxRelease(Nr_tt);
                 NrxRelease(Nr_target);
                 NrxRelease(Nr_orig);
                 NrxRelease(Nr_sub);
                 NrxRelease(Nr_scope);
-                return Nry__rc_t3698;
+                return Nry__rc_t3702;
             }
             NrxRelease(Nr_mt);
         }
     }
-    NrM2x4Nira6Parser4Node* Nry__rc_t3699 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser9Subscript*)Nr_sub)->Nr_index, NULL);
+    NrM2x4Nira6Parser4Node* Nry__rc_t3703 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser9Subscript*)Nr_sub)->Nr_index, NULL);
     NrxRelease(((NrM2x4Nira6Parser9Subscript*)Nr_sub)->Nr_index);
-    ((NrM2x4Nira6Parser9Subscript*)Nr_sub)->Nr_index = Nry__rc_t3699;
+    ((NrM2x4Nira6Parser9Subscript*)Nr_sub)->Nr_index = Nry__rc_t3703;
     NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_sub)->Nr_range, NrxConstString("type is not subscriptable", 25ULL));
-    NrM2x4Nira6Parser4Type* Nry__rc_t3700 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
+    NrM2x4Nira6Parser4Type* Nry__rc_t3704 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
     NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-    ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3700;
-    NrM2x4Nira6Parser4Node* Nry__rc_t3701 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+    ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3704;
+    NrM2x4Nira6Parser4Node* Nry__rc_t3705 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
     NrxRelease(Nr_tt);
     NrxRelease(Nr_target);
     NrxRelease(Nr_orig);
     NrxRelease(Nr_sub);
     NrxRelease(Nr_scope);
-    return Nry__rc_t3701;
+    return Nry__rc_t3705;
 }
 
 NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkIf(NrM2x4Nira8Analyzer13PassTypeCheck* Nr_self, NrM2x4Nira8Analyzer5Scope* Nr_scope, NrM2x4Nira6Parser2If* Nr_ifn, NrM2x4Nira6Parser4Node* Nr_orig, NrM2x4Nira6Parser4Type* Nr_expectedType) {
@@ -53134,9 +52565,9 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkIf(NrM2x4Nira8A
     Nr_orig = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
     Nr_expectedType = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_expectedType));
     NrM2x4Nira6Parser4Node* Nr_cond = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser2If*)Nr_ifn)->Nr_condition, ((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeBool);
-    NrM2x4Nira6Parser4Node* Nry__rc_t3702 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_cond));
+    NrM2x4Nira6Parser4Node* Nry__rc_t3706 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_cond));
     NrxRelease(((NrM2x4Nira6Parser2If*)Nr_ifn)->Nr_condition);
-    ((NrM2x4Nira6Parser2If*)Nr_ifn)->Nr_condition = Nry__rc_t3702;
+    ((NrM2x4Nira6Parser2If*)Nr_ifn)->Nr_condition = Nry__rc_t3706;
     if ((!NrmM2x4Nira8Analyzer15AnalyzerContext_isAssignable((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeBool, ((NrM2x4Nira6Parser4Node*)Nr_cond)->Nr_type, Nr_cond))) {
         NrmM2x4Nira8Analyzer13PassTypeCheck_reportTypeMismatch((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, ((NrM2x4Nira6Parser4Node*)Nr_cond)->Nr_range, ((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeBool, ((NrM2x4Nira6Parser4Node*)Nr_cond)->Nr_type);
     }
@@ -53144,40 +52575,40 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkIf(NrM2x4Nira8A
     NrmM2x4Nira8Analyzer13PassTypeCheck_prepareWeakFacts((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, (Nr_facts.Nr_thenFacts));
     NrmM2x4Nira8Analyzer13PassTypeCheck_prepareWeakFacts((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, (Nr_facts.Nr_elseFacts));
     Nr_Int Nr_savedNarrowCount = NrAM2x4Nira8Analyzer10NarrowFact_count(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_narrowStack);
-    NrAM2x4Nira8Analyzer10NarrowFact Nry__rc_t3703 = NrraAM2x4Nira8Analyzer10NarrowFact((Nr_facts.Nr_thenFacts));
-    NrAM2x4Nira8Analyzer10NarrowFact NryTmp860 = Nry__rc_t3703;
+    NrAM2x4Nira8Analyzer10NarrowFact Nry__rc_t3707 = NrraAM2x4Nira8Analyzer10NarrowFact((Nr_facts.Nr_thenFacts));
+    NrAM2x4Nira8Analyzer10NarrowFact NryTmp860 = Nry__rc_t3707;
     Nr_Int NryTmp861 = NrAM2x4Nira8Analyzer10NarrowFact_count(NryTmp860);
     for (Nr_Int NryTmp862 = 0; NryTmp862 < NryTmp861; NryTmp862++) {
         NrM2x4Nira8Analyzer10NarrowFact* Nr_f = ((NrM2x4Nira8Analyzer10NarrowFact*)NrxRetain(NryTmp860.heap->items[NryTmp862]));
         NrAM2x4Nira8Analyzer10NarrowFact_append(NrAM2x4Nira8Analyzer10NarrowFact_uniq(&(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_narrowStack)), Nr_f);
         NrxRelease(Nr_f);
     }
-    NrrrAM2x4Nira8Analyzer10NarrowFact(Nry__rc_t3703);
+    NrrrAM2x4Nira8Analyzer10NarrowFact(Nry__rc_t3707);
     NrM2x4Nira6Parser4Node* Nr_checkedThen = NrmM2x4Nira8Analyzer13PassTypeCheck_checkBranch((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser2If*)Nr_ifn)->Nr_thenBranch, Nr_expectedType);
     if ((Nr_checkedThen != NULL)) {
-        NrM2x4Nira6Parser4Node* Nry__rc_t3704 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_checkedThen));
+        NrM2x4Nira6Parser4Node* Nry__rc_t3708 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_checkedThen));
         NrxRelease(((NrM2x4Nira6Parser2If*)Nr_ifn)->Nr_thenBranch);
-        ((NrM2x4Nira6Parser2If*)Nr_ifn)->Nr_thenBranch = Nry__rc_t3704;
+        ((NrM2x4Nira6Parser2If*)Nr_ifn)->Nr_thenBranch = Nry__rc_t3708;
     }
     while ((NrAM2x4Nira8Analyzer10NarrowFact_count(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_narrowStack) > Nr_savedNarrowCount)) {
         NrAM2x4Nira8Analyzer10NarrowFact_remove(NrAM2x4Nira8Analyzer10NarrowFact_uniq(&(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_narrowStack)), (NrAM2x4Nira8Analyzer10NarrowFact_count(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_narrowStack) - 1LL));
     }
     if ((((NrM2x4Nira6Parser2If*)Nr_ifn)->Nr_elseBranch != NULL)) {
-        NrAM2x4Nira8Analyzer10NarrowFact Nry__rc_t3705 = NrraAM2x4Nira8Analyzer10NarrowFact((Nr_facts.Nr_elseFacts));
-        NrAM2x4Nira8Analyzer10NarrowFact NryTmp863 = Nry__rc_t3705;
+        NrAM2x4Nira8Analyzer10NarrowFact Nry__rc_t3709 = NrraAM2x4Nira8Analyzer10NarrowFact((Nr_facts.Nr_elseFacts));
+        NrAM2x4Nira8Analyzer10NarrowFact NryTmp863 = Nry__rc_t3709;
         Nr_Int NryTmp864 = NrAM2x4Nira8Analyzer10NarrowFact_count(NryTmp863);
         for (Nr_Int NryTmp865 = 0; NryTmp865 < NryTmp864; NryTmp865++) {
             NrM2x4Nira8Analyzer10NarrowFact* Nr_f = ((NrM2x4Nira8Analyzer10NarrowFact*)NrxRetain(NryTmp863.heap->items[NryTmp865]));
             NrAM2x4Nira8Analyzer10NarrowFact_append(NrAM2x4Nira8Analyzer10NarrowFact_uniq(&(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_narrowStack)), Nr_f);
             NrxRelease(Nr_f);
         }
-        NrrrAM2x4Nira8Analyzer10NarrowFact(Nry__rc_t3705);
+        NrrrAM2x4Nira8Analyzer10NarrowFact(Nry__rc_t3709);
         NrM2x4Nira6Parser4Node* Nr_ebIn = ((NrM2x4Nira6Parser4Node*)NrxRetain(((NrM2x4Nira6Parser2If*)Nr_ifn)->Nr_elseBranch));
         NrM2x4Nira6Parser4Node* Nr_checkedElse = NrmM2x4Nira8Analyzer13PassTypeCheck_checkBranch((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_ebIn, Nr_expectedType);
         if ((Nr_checkedElse != NULL)) {
-            NrM2x4Nira6Parser4Node* Nry__rc_t3706 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_checkedElse));
+            NrM2x4Nira6Parser4Node* Nry__rc_t3710 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_checkedElse));
             NrxRelease(((NrM2x4Nira6Parser2If*)Nr_ifn)->Nr_elseBranch);
-            ((NrM2x4Nira6Parser2If*)Nr_ifn)->Nr_elseBranch = Nry__rc_t3706;
+            ((NrM2x4Nira6Parser2If*)Nr_ifn)->Nr_elseBranch = Nry__rc_t3710;
         }
         while ((NrAM2x4Nira8Analyzer10NarrowFact_count(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_narrowStack) > Nr_savedNarrowCount)) {
             NrAM2x4Nira8Analyzer10NarrowFact_remove(NrAM2x4Nira8Analyzer10NarrowFact_uniq(&(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_narrowStack)), (NrAM2x4Nira8Analyzer10NarrowFact_count(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_narrowStack) - 1LL));
@@ -53192,26 +52623,26 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkIf(NrM2x4Nira8A
         NrM2x4Nira6Parser4Type* Nr_chosen = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_thenT));
         if ((!NrmM2x4Nira8Analyzer15AnalyzerContext_isAssignable((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_thenT, Nr_elseT, Nr_eb))) {
             if (NrmM2x4Nira8Analyzer15AnalyzerContext_isAssignable((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_elseT, Nr_thenT, ((NrM2x4Nira6Parser2If*)Nr_ifn)->Nr_thenBranch)) {
-                NrM2x4Nira6Parser4Type* Nry__rc_t3707 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_elseT));
+                NrM2x4Nira6Parser4Type* Nry__rc_t3711 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_elseT));
                 NrxRelease(Nr_chosen);
-                Nr_chosen = Nry__rc_t3707;
+                Nr_chosen = Nry__rc_t3711;
             } else {
                 if ((NrmM2x4Nira8Analyzer15AnalyzerContext_typeEquals((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_thenT, ((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeNull) && (!NrmM2x4Nira8Analyzer15AnalyzerContext_typeEquals((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_elseT, ((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeNull)))) {
-                    NrM2x4Nira6Parser4Type* Nry__rc_t3708 = (NrmM2x4Nira8Analyzer15AnalyzerContext_isOptionalType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_elseT) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_elseT)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser12OptionalType(Nr_elseT)))));
+                    NrM2x4Nira6Parser4Type* Nry__rc_t3712 = (NrmM2x4Nira8Analyzer15AnalyzerContext_isOptionalType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_elseT) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_elseT)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser12OptionalType(Nr_elseT)))));
                     NrxRelease(Nr_chosen);
-                    Nr_chosen = Nry__rc_t3708;
+                    Nr_chosen = Nry__rc_t3712;
                 } else {
                     if ((NrmM2x4Nira8Analyzer15AnalyzerContext_typeEquals((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_elseT, ((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeNull) && (!NrmM2x4Nira8Analyzer15AnalyzerContext_typeEquals((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_thenT, ((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeNull)))) {
-                        NrM2x4Nira6Parser4Type* Nry__rc_t3709 = (NrmM2x4Nira8Analyzer15AnalyzerContext_isOptionalType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_thenT) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_thenT)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser12OptionalType(Nr_thenT)))));
+                        NrM2x4Nira6Parser4Type* Nry__rc_t3713 = (NrmM2x4Nira8Analyzer15AnalyzerContext_isOptionalType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_thenT) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_thenT)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser12OptionalType(Nr_thenT)))));
                         NrxRelease(Nr_chosen);
-                        Nr_chosen = Nry__rc_t3709;
+                        Nr_chosen = Nry__rc_t3713;
                     } else {
                         Nr_Bool Nr_foundCommon = 0;
                         NrM2x4Nira6Parser4Type* Nr_curType = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_thenT, Nr_scope);
                         if (NrmM2x4Nira8Analyzer15AnalyzerContext_isOptionalType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_curType)) {
-                            NrM2x4Nira6Parser4Type* Nry__rc_t3710 = NrmM2x4Nira8Analyzer15AnalyzerContext_unwrapOptional((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_curType);
+                            NrM2x4Nira6Parser4Type* Nry__rc_t3714 = NrmM2x4Nira8Analyzer15AnalyzerContext_unwrapOptional((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_curType);
                             NrxRelease(Nr_curType);
-                            Nr_curType = Nry__rc_t3710;
+                            Nr_curType = Nry__rc_t3714;
                         }
                         Nr_Int Nr_guard = 0LL;
                         while (((Nr_curType != NULL) && (Nr_guard < 64LL))) {
@@ -53228,15 +52659,15 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkIf(NrM2x4Nira8A
                                 break;
                             }
                             NrM2x4Nira8Analyzer5Scope* Nr_ds = NrmM2x4Nira8Analyzer10SymbolInfo_getDeclScope((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_curSym);
-                            NrM2x4Nira8Analyzer5Scope* Nry__rc_t3711 = ((Nr_ds != NULL) ? ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_ds)))) : ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_scope)))));
-                            NrM2x4Nira6Parser4Type* Nr_nextType = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_baseType)->Nr_type, Nry__rc_t3711);
-                            NrxRelease(Nry__rc_t3711);
+                            NrM2x4Nira8Analyzer5Scope* Nry__rc_t3715 = ((Nr_ds != NULL) ? ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_ds)))) : ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_scope)))));
+                            NrM2x4Nira6Parser4Type* Nr_nextType = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_baseType)->Nr_type, Nry__rc_t3715);
+                            NrxRelease(Nry__rc_t3715);
                             if ((Nr_nextType != NULL)) {
                                 NrM2x4Nira6Parser4Type* Nr_cand = ((NrmM2x4Nira8Analyzer15AnalyzerContext_isOptionalType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_thenT) || NrmM2x4Nira8Analyzer15AnalyzerContext_isOptionalType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_elseT)) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser12OptionalType(Nr_nextType)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_nextType)))));
                                 if (NrmM2x4Nira8Analyzer15AnalyzerContext_isAssignable((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_cand, Nr_elseT, Nr_eb)) {
-                                    NrM2x4Nira6Parser4Type* Nry__rc_t3712 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_cand));
+                                    NrM2x4Nira6Parser4Type* Nry__rc_t3716 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_cand));
                                     NrxRelease(Nr_chosen);
-                                    Nr_chosen = Nry__rc_t3712;
+                                    Nr_chosen = Nry__rc_t3716;
                                     Nr_foundCommon = 1;
                                     NrxRelease(Nr_cand);
                                     NrxRelease(Nr_nextType);
@@ -53247,27 +52678,27 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkIf(NrM2x4Nira8A
                                 }
                                 NrxRelease(Nr_cand);
                             }
-                            NrM2x4Nira6Parser4Type* Nry__rc_t3713 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_nextType));
+                            NrM2x4Nira6Parser4Type* Nry__rc_t3717 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_nextType));
                             NrxRelease(Nr_curType);
-                            Nr_curType = Nry__rc_t3713;
+                            Nr_curType = Nry__rc_t3717;
                             NrxRelease(Nr_nextType);
                             NrxRelease(Nr_ds);
                             NrxRelease(Nr_cl);
                             NrxRelease(Nr_curSym);
                         }
                         if ((((((!Nr_foundCommon) && (Nr_expectedType != NULL)) && (!NrmM2x4Nira8Analyzer15AnalyzerContext_isVoidType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_expectedType))) && NrmM2x4Nira8Analyzer15AnalyzerContext_isAssignable((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_expectedType, Nr_thenT, ((NrM2x4Nira6Parser2If*)Nr_ifn)->Nr_thenBranch)) && NrmM2x4Nira8Analyzer15AnalyzerContext_isAssignable((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_expectedType, Nr_elseT, Nr_eb))) {
-                            NrM2x4Nira6Parser4Type* Nry__rc_t3714 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_expectedType));
+                            NrM2x4Nira6Parser4Type* Nry__rc_t3718 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_expectedType));
                             NrxRelease(Nr_chosen);
-                            Nr_chosen = Nry__rc_t3714;
+                            Nr_chosen = Nry__rc_t3718;
                         }
                         NrxRelease(Nr_curType);
                     }
                 }
             }
         }
-        NrM2x4Nira6Parser4Type* Nry__rc_t3715 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_chosen));
+        NrM2x4Nira6Parser4Type* Nry__rc_t3719 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_chosen));
         NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3715;
+        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3719;
         if ((!NrmM2x4Nira8Analyzer15AnalyzerContext_isAssignable((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type, Nr_elseT, Nr_eb))) {
             NrmM2x4Nira8Analyzer13PassTypeCheck_reportTypeMismatch((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, ((NrM2x4Nira6Parser4Node*)Nr_eb)->Nr_range, ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type, Nr_elseT);
         }
@@ -53276,11 +52707,11 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkIf(NrM2x4Nira8A
         NrxRelease(Nr_thenT);
         NrxRelease(Nr_eb);
     } else {
-        NrM2x4Nira6Parser4Type* Nry__rc_t3716 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeVoid));
+        NrM2x4Nira6Parser4Type* Nry__rc_t3720 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeVoid));
         NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3716;
+        ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3720;
     }
-    NrM2x4Nira6Parser4Node* Nry__rc_t3717 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+    NrM2x4Nira6Parser4Node* Nry__rc_t3721 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
     NrxRelease(Nr_checkedThen);
     NrrrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10NarrowFact(Nr_facts);
     NrxRelease(Nr_cond);
@@ -53288,7 +52719,7 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkIf(NrM2x4Nira8A
     NrxRelease(Nr_orig);
     NrxRelease(Nr_ifn);
     NrxRelease(Nr_scope);
-    return Nry__rc_t3717;
+    return Nry__rc_t3721;
 }
 
 NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkSwitch(NrM2x4Nira8Analyzer13PassTypeCheck* Nr_self, NrM2x4Nira8Analyzer5Scope* Nr_scope, NrM2x4Nira6Parser6Switch* Nr_sw, NrM2x4Nira6Parser4Node* Nr_orig, NrM2x4Nira6Parser4Type* Nr_expectedType) {
@@ -53297,17 +52728,17 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkSwitch(NrM2x4Ni
     Nr_orig = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
     Nr_expectedType = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_expectedType));
     NrM2x4Nira6Parser4Node* Nr_targetNode = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser6Switch*)Nr_sw)->Nr_target, NULL);
-    NrM2x4Nira6Parser4Node* Nry__rc_t3718 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_targetNode));
+    NrM2x4Nira6Parser4Node* Nry__rc_t3722 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_targetNode));
     NrxRelease(((NrM2x4Nira6Parser6Switch*)Nr_sw)->Nr_target);
-    ((NrM2x4Nira6Parser6Switch*)Nr_sw)->Nr_target = Nry__rc_t3718;
+    ((NrM2x4Nira6Parser6Switch*)Nr_sw)->Nr_target = Nry__rc_t3722;
     Nr_Bool Nr_targetIsAny = NrmM2x4Nira8Analyzer15AnalyzerContext_isAnyType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_targetNode)->Nr_type);
     if (Nr_targetIsAny) {
         NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser6Switch*)Nr_sw)->Nr_target)->Nr_range, NrxConstString("cannot switch on 'Any' directly; narrow it first with 'is'", 58ULL));
     }
     NrM2x4Nira6Parser4Type* Nr_resultType = NULL;
     Nr_Bool Nr_hasExprBodies = 0;
-    NrAM2x4Nira6Parser10SwitchCase Nry__rc_t3719 = NrraAM2x4Nira6Parser10SwitchCase(((NrM2x4Nira6Parser6Switch*)Nr_sw)->Nr_cases);
-    NrAM2x4Nira6Parser10SwitchCase NryTmp866 = Nry__rc_t3719;
+    NrAM2x4Nira6Parser10SwitchCase Nry__rc_t3723 = NrraAM2x4Nira6Parser10SwitchCase(((NrM2x4Nira6Parser6Switch*)Nr_sw)->Nr_cases);
+    NrAM2x4Nira6Parser10SwitchCase NryTmp866 = Nry__rc_t3723;
     Nr_Int NryTmp867 = NrAM2x4Nira6Parser10SwitchCase_count(NryTmp866);
     for (Nr_Int NryTmp868 = 0; NryTmp868 < NryTmp867; NryTmp868++) {
         NrM2x4Nira6Parser10SwitchCase* Nr_sc = ((NrM2x4Nira6Parser10SwitchCase*)NrxRetain(NryTmp866.heap->items[NryTmp868]));
@@ -53323,16 +52754,16 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkSwitch(NrM2x4Ni
         }
         NrM2x4Nira6Parser4Node* Nr_checkedBody = NrmM2x4Nira8Analyzer13PassTypeCheck_checkBranch((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser10SwitchCase*)Nr_sc)->Nr_body, Nr_expectedType);
         if ((Nr_checkedBody != NULL)) {
-            NrM2x4Nira6Parser4Node* Nry__rc_t3720 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_checkedBody));
+            NrM2x4Nira6Parser4Node* Nry__rc_t3724 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_checkedBody));
             NrxRelease(((NrM2x4Nira6Parser10SwitchCase*)Nr_sc)->Nr_body);
-            ((NrM2x4Nira6Parser10SwitchCase*)Nr_sc)->Nr_body = Nry__rc_t3720;
+            ((NrM2x4Nira6Parser10SwitchCase*)Nr_sc)->Nr_body = Nry__rc_t3724;
         }
         if ((!((((NrM2x4Nira6Parser10SwitchCase*)Nr_sc)->Nr_body != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira6Parser10SwitchCase*)Nr_sc)->Nr_body)->type_info, &Nrti_NrM2x4Nira6Parser5Block))))) {
             Nr_hasExprBodies = 1;
             if ((Nr_resultType == NULL)) {
-                NrM2x4Nira6Parser4Type* Nry__rc_t3721 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser10SwitchCase*)Nr_sc)->Nr_body)->Nr_type));
+                NrM2x4Nira6Parser4Type* Nry__rc_t3725 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser10SwitchCase*)Nr_sc)->Nr_body)->Nr_type));
                 NrxRelease(Nr_resultType);
-                Nr_resultType = Nry__rc_t3721;
+                Nr_resultType = Nry__rc_t3725;
             } else {
                 if ((!NrmM2x4Nira8Analyzer15AnalyzerContext_isAssignable((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_resultType, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser10SwitchCase*)Nr_sc)->Nr_body)->Nr_type, ((NrM2x4Nira6Parser10SwitchCase*)Nr_sc)->Nr_body))) {
                     NrmM2x4Nira8Analyzer13PassTypeCheck_reportTypeMismatch((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser10SwitchCase*)Nr_sc)->Nr_body)->Nr_range, Nr_resultType, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser10SwitchCase*)Nr_sc)->Nr_body)->Nr_type);
@@ -53342,18 +52773,18 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkSwitch(NrM2x4Ni
         NrxRelease(Nr_checkedBody);
         NrxRelease(Nr_sc);
     }
-    NrrrAM2x4Nira6Parser10SwitchCase(Nry__rc_t3719);
-    NrM2x4Nira6Parser4Type* Nry__rc_t3722 = ((Nr_hasExprBodies && (Nr_resultType != NULL)) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_resultType)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeVoid)))));
+    NrrrAM2x4Nira6Parser10SwitchCase(Nry__rc_t3723);
+    NrM2x4Nira6Parser4Type* Nry__rc_t3726 = ((Nr_hasExprBodies && (Nr_resultType != NULL)) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_resultType)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeVoid)))));
     NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type);
-    ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3722;
-    NrM2x4Nira6Parser4Node* Nry__rc_t3723 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
+    ((NrM2x4Nira6Parser4Node*)Nr_orig)->Nr_type = Nry__rc_t3726;
+    NrM2x4Nira6Parser4Node* Nry__rc_t3727 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_orig));
     NrxRelease(Nr_resultType);
     NrxRelease(Nr_targetNode);
     NrxRelease(Nr_expectedType);
     NrxRelease(Nr_orig);
     NrxRelease(Nr_sw);
     NrxRelease(Nr_scope);
-    return Nry__rc_t3723;
+    return Nry__rc_t3727;
 }
 
 NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkBranch(NrM2x4Nira8Analyzer13PassTypeCheck* Nr_self, NrM2x4Nira8Analyzer5Scope* Nr_scope, NrM2x4Nira6Parser4Node* Nr_branch, NrM2x4Nira6Parser4Type* Nr_expectedType) {
@@ -53367,31 +52798,31 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_checkBranch(NrM2x4Ni
         return NULL;
     }
     if ((Nr_branch != NULL && NrxIsSubclass(((NrxObject*)Nr_branch)->type_info, &Nrti_NrM2x4Nira6Parser5Block))) {
-        NrM2x4Nira6Parser4Node* Nry__rc_t3724 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkBlock((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser5Block*)(Nr_branch))), NrM2x4Nira8Analyzer9ScopeKind_block);
+        NrM2x4Nira6Parser4Node* Nry__rc_t3728 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkBlock((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser5Block*)(Nr_branch))), NrM2x4Nira8Analyzer9ScopeKind_block);
         NrxRelease(Nr_expectedType);
         NrxRelease(Nr_branch);
         NrxRelease(Nr_scope);
-        return Nry__rc_t3724;
+        return Nry__rc_t3728;
     }
-    NrM2x4Nira6Parser4Node* Nry__rc_t3725 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_branch, Nr_expectedType);
+    NrM2x4Nira6Parser4Node* Nry__rc_t3729 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_branch, Nr_expectedType);
     NrxRelease(Nr_expectedType);
     NrxRelease(Nr_branch);
     NrxRelease(Nr_scope);
-    return Nry__rc_t3725;
+    return Nry__rc_t3729;
 }
 
 Nr_String NrmM2x4Nira8Analyzer13PassTypeCheck_buildAccessPath(NrM2x4Nira8Analyzer13PassTypeCheck* Nr_self, NrM2x4Nira6Parser4Node* Nr_node) {
     Nr_node = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_node));
-    Nr_String Nry__rc_t3726 = NrM2x4Nira8Analyzer16narrowAccessPath(Nr_node);
+    Nr_String Nry__rc_t3730 = NrM2x4Nira8Analyzer16narrowAccessPath(Nr_node);
     NrxRelease(Nr_node);
-    return Nry__rc_t3726;
+    return Nry__rc_t3730;
 }
 
 NrM2x4Nira6Parser4Type* NrmM2x4Nira8Analyzer13PassTypeCheck_lookupNarrowedType(NrM2x4Nira8Analyzer13PassTypeCheck* Nr_self, Nr_String Nr_path) {
     Nr_path = Nrra6String(Nr_path);
-    NrM2x4Nira6Parser4Type* Nry__rc_t3727 = NrM2x4Nira8Analyzer12narrowLookup(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_narrowStack, Nr_path);
+    NrM2x4Nira6Parser4Type* Nry__rc_t3731 = NrM2x4Nira8Analyzer12narrowLookup(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_narrowStack, Nr_path);
     Nrrr6String(Nr_path);
-    return Nry__rc_t3727;
+    return Nry__rc_t3731;
 }
 
 NrM2x4Nira8Analyzer10NarrowFact* NrmM2x4Nira8Analyzer13PassTypeCheck_lookupNarrowedFact(NrM2x4Nira8Analyzer13PassTypeCheck* Nr_self, Nr_String Nr_path) {
@@ -53399,9 +52830,9 @@ NrM2x4Nira8Analyzer10NarrowFact* NrmM2x4Nira8Analyzer13PassTypeCheck_lookupNarro
     Nr_Int Nr_i = (NrAM2x4Nira8Analyzer10NarrowFact_count(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_narrowStack) - 1LL);
     while ((Nr_i >= 0LL)) {
         if (NrxStringEq(((NrM2x4Nira8Analyzer10NarrowFact*)NrAM2x4Nira8Analyzer10NarrowFact_get(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_narrowStack, Nr_i))->Nr_path, Nr_path)) {
-            NrM2x4Nira8Analyzer10NarrowFact* Nry__rc_t3728 = ((NrM2x4Nira8Analyzer10NarrowFact*)NrxRetain(NrAM2x4Nira8Analyzer10NarrowFact_get(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_narrowStack, Nr_i)));
+            NrM2x4Nira8Analyzer10NarrowFact* Nry__rc_t3732 = ((NrM2x4Nira8Analyzer10NarrowFact*)NrxRetain(NrAM2x4Nira8Analyzer10NarrowFact_get(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_narrowStack, Nr_i)));
             Nrrr6String(Nr_path);
-            return Nry__rc_t3728;
+            return Nry__rc_t3732;
         }
         Nr_i = (Nr_i - 1LL);
     }
@@ -53416,39 +52847,39 @@ Nr_String NrmM2x4Nira8Analyzer13PassTypeCheck_nextWeakLockVar(NrM2x4Nira8Analyze
 
 void NrmM2x4Nira8Analyzer13PassTypeCheck_prepareWeakFacts(NrM2x4Nira8Analyzer13PassTypeCheck* Nr_self, NrAM2x4Nira8Analyzer10NarrowFact Nr_facts) {
     Nr_facts = NrraAM2x4Nira8Analyzer10NarrowFact(Nr_facts);
-    NrAM2x4Nira8Analyzer10NarrowFact Nry__rc_t3729 = NrraAM2x4Nira8Analyzer10NarrowFact(Nr_facts);
-    NrAM2x4Nira8Analyzer10NarrowFact NryTmp869 = Nry__rc_t3729;
+    NrAM2x4Nira8Analyzer10NarrowFact Nry__rc_t3733 = NrraAM2x4Nira8Analyzer10NarrowFact(Nr_facts);
+    NrAM2x4Nira8Analyzer10NarrowFact NryTmp869 = Nry__rc_t3733;
     Nr_Int NryTmp870 = NrAM2x4Nira8Analyzer10NarrowFact_count(NryTmp869);
     for (Nr_Int NryTmp871 = 0; NryTmp871 < NryTmp870; NryTmp871++) {
         NrM2x4Nira8Analyzer10NarrowFact* Nr_f = ((NrM2x4Nira8Analyzer10NarrowFact*)NrxRetain(NryTmp869.heap->items[NryTmp871]));
         if (((NrM2x4Nira8Analyzer10NarrowFact*)Nr_f)->Nr_isWeakRef) {
             if (((((NrM2x4Nira8Analyzer10NarrowFact*)Nr_f)->Nr_sourceBinOp != NULL) && (NrxStringCount(((NrM2x4Nira6Parser5BinOp*)((NrM2x4Nira8Analyzer10NarrowFact*)Nr_f)->Nr_sourceBinOp)->Nr_weakLockVar) > 0LL))) {
-                Nr_String Nry__rc_t3730 = Nrra6String(((NrM2x4Nira6Parser5BinOp*)((NrM2x4Nira8Analyzer10NarrowFact*)Nr_f)->Nr_sourceBinOp)->Nr_weakLockVar);
+                Nr_String Nry__rc_t3734 = Nrra6String(((NrM2x4Nira6Parser5BinOp*)((NrM2x4Nira8Analyzer10NarrowFact*)Nr_f)->Nr_sourceBinOp)->Nr_weakLockVar);
                 Nrrr6String(((NrM2x4Nira8Analyzer10NarrowFact*)Nr_f)->Nr_lockVar);
-                ((NrM2x4Nira8Analyzer10NarrowFact*)Nr_f)->Nr_lockVar = Nry__rc_t3730;
+                ((NrM2x4Nira8Analyzer10NarrowFact*)Nr_f)->Nr_lockVar = Nry__rc_t3734;
             } else {
                 Nr_String Nr_vName = NrmM2x4Nira8Analyzer13PassTypeCheck_nextWeakLockVar((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self);
-                Nr_String Nry__rc_t3731 = Nrra6String(Nr_vName);
+                Nr_String Nry__rc_t3735 = Nrra6String(Nr_vName);
                 Nrrr6String(((NrM2x4Nira8Analyzer10NarrowFact*)Nr_f)->Nr_lockVar);
-                ((NrM2x4Nira8Analyzer10NarrowFact*)Nr_f)->Nr_lockVar = Nry__rc_t3731;
+                ((NrM2x4Nira8Analyzer10NarrowFact*)Nr_f)->Nr_lockVar = Nry__rc_t3735;
                 if ((((NrM2x4Nira8Analyzer10NarrowFact*)Nr_f)->Nr_sourceBinOp != NULL)) {
-                    Nr_String Nry__rc_t3732 = Nrra6String(Nr_vName);
+                    Nr_String Nry__rc_t3736 = Nrra6String(Nr_vName);
                     Nrrr6String(((NrM2x4Nira6Parser5BinOp*)((NrM2x4Nira8Analyzer10NarrowFact*)Nr_f)->Nr_sourceBinOp)->Nr_weakLockVar);
-                    ((NrM2x4Nira6Parser5BinOp*)((NrM2x4Nira8Analyzer10NarrowFact*)Nr_f)->Nr_sourceBinOp)->Nr_weakLockVar = Nry__rc_t3732;
-                    NrM2x4Nira6Parser4Type* Nry__rc_t3733 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10NarrowFact*)Nr_f)->Nr_type));
+                    ((NrM2x4Nira6Parser5BinOp*)((NrM2x4Nira8Analyzer10NarrowFact*)Nr_f)->Nr_sourceBinOp)->Nr_weakLockVar = Nry__rc_t3736;
+                    NrM2x4Nira6Parser4Type* Nry__rc_t3737 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10NarrowFact*)Nr_f)->Nr_type));
                     NrxRelease(((NrM2x4Nira6Parser5BinOp*)((NrM2x4Nira8Analyzer10NarrowFact*)Nr_f)->Nr_sourceBinOp)->Nr_weakLockType);
-                    ((NrM2x4Nira6Parser5BinOp*)((NrM2x4Nira8Analyzer10NarrowFact*)Nr_f)->Nr_sourceBinOp)->Nr_weakLockType = Nry__rc_t3733;
+                    ((NrM2x4Nira6Parser5BinOp*)((NrM2x4Nira8Analyzer10NarrowFact*)Nr_f)->Nr_sourceBinOp)->Nr_weakLockType = Nry__rc_t3737;
                 }
                 NrM2x4Nira6Parser5Range Nr_r = ((((NrM2x4Nira8Analyzer10NarrowFact*)Nr_f)->Nr_sourceBinOp != NULL) ? (((NrM2x4Nira6Parser4Node*)((NrM2x4Nira8Analyzer10NarrowFact*)Nr_f)->Nr_sourceBinOp)->Nr_range) : (NrcM2x4Nira6Parser5Range(NrcM2x4Nira6Parser3Pos(0LL, 0LL), NrcM2x4Nira6Parser3Pos(0LL, 0LL))));
                 NrM2x4Nira6Parser12OptionalType* Nr_optT = NrnM2x4Nira6Parser12OptionalType(((NrM2x4Nira8Analyzer10NarrowFact*)Nr_f)->Nr_type);
-                NrM2x4Nira6Parser11TypeLiteral* Nry__rc_t3734 = NrnM2x4Nira6Parser11TypeLiteral(Nr_r, ((NrM2x4Nira6Parser4Type*)Nr_optT));
-                NrM2x4Nira6Parser11NullLiteral* Nry__rc_t3735 = NrnM2x4Nira6Parser11NullLiteral(Nr_r);
-                NrM2x4Nira6Parser4Decl* Nr_decl = NrnM2x4Nira6Parser4Decl(Nr_r, Nr_vName, Nry__rc_t3734, ((NrM2x4Nira6Parser4Node*)Nry__rc_t3735));
-                NrxRelease(Nry__rc_t3735);
-                NrxRelease(Nry__rc_t3734);
-                NrM2x4Nira6Parser4Type* Nry__rc_t3736 = ((NrM2x4Nira6Parser4Type*)((NrM2x4Nira6Parser12OptionalType*)NrxRetain(Nr_optT)));
+                NrM2x4Nira6Parser11TypeLiteral* Nry__rc_t3738 = NrnM2x4Nira6Parser11TypeLiteral(Nr_r, ((NrM2x4Nira6Parser4Type*)Nr_optT));
+                NrM2x4Nira6Parser11NullLiteral* Nry__rc_t3739 = NrnM2x4Nira6Parser11NullLiteral(Nr_r);
+                NrM2x4Nira6Parser4Decl* Nr_decl = NrnM2x4Nira6Parser4Decl(Nr_r, Nr_vName, Nry__rc_t3738, ((NrM2x4Nira6Parser4Node*)Nry__rc_t3739));
+                NrxRelease(Nry__rc_t3739);
+                NrxRelease(Nry__rc_t3738);
+                NrM2x4Nira6Parser4Type* Nry__rc_t3740 = ((NrM2x4Nira6Parser4Type*)((NrM2x4Nira6Parser12OptionalType*)NrxRetain(Nr_optT)));
                 NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_decl)->Nr_type);
-                ((NrM2x4Nira6Parser4Node*)Nr_decl)->Nr_type = Nry__rc_t3736;
+                ((NrM2x4Nira6Parser4Node*)Nr_decl)->Nr_type = Nry__rc_t3740;
                 ((NrM2x4Nira6Parser4Node*)Nr_decl)->Nr_isGenerated = 1;
                 NrAM2x4Nira6Parser4Node_append(NrAM2x4Nira6Parser4Node_uniq(&(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_pendingWeakDecls)), ((NrM2x4Nira6Parser4Node*)Nr_decl));
                 NrxRelease(Nr_decl);
@@ -53458,7 +52889,7 @@ void NrmM2x4Nira8Analyzer13PassTypeCheck_prepareWeakFacts(NrM2x4Nira8Analyzer13P
         }
         NrxRelease(Nr_f);
     }
-    NrrrAM2x4Nira8Analyzer10NarrowFact(Nry__rc_t3729);
+    NrrrAM2x4Nira8Analyzer10NarrowFact(Nry__rc_t3733);
     NrrrAM2x4Nira8Analyzer10NarrowFact(Nr_facts);
 }
 
@@ -53466,81 +52897,81 @@ NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_wrapWeakRefValue(NrM
     Nr_targetType = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_targetType));
     Nr_valNode = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_valNode));
     if ((Nr_targetType == NULL)) {
-        NrM2x4Nira6Parser4Node* Nry__rc_t3737 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_valNode));
+        NrM2x4Nira6Parser4Node* Nry__rc_t3741 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_valNode));
         NrxRelease(Nr_valNode);
         NrxRelease(Nr_targetType);
-        return Nry__rc_t3737;
+        return Nry__rc_t3741;
     }
     if ((!NrmM2x4Nira8Analyzer15AnalyzerContext_isWeakRefType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_targetType))) {
-        NrM2x4Nira6Parser4Node* Nry__rc_t3738 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_valNode));
+        NrM2x4Nira6Parser4Node* Nry__rc_t3742 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_valNode));
         NrxRelease(Nr_valNode);
         NrxRelease(Nr_targetType);
-        return Nry__rc_t3738;
+        return Nry__rc_t3742;
     }
     if (((((NrM2x4Nira6Parser4Node*)Nr_valNode)->Nr_type != NULL) && NrmM2x4Nira8Analyzer15AnalyzerContext_isWeakRefType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)Nr_valNode)->Nr_type))) {
-        NrM2x4Nira6Parser4Node* Nry__rc_t3739 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_valNode));
+        NrM2x4Nira6Parser4Node* Nry__rc_t3743 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_valNode));
         NrxRelease(Nr_valNode);
         NrxRelease(Nr_targetType);
-        return Nry__rc_t3739;
+        return Nry__rc_t3743;
     }
     NrM2x4Nira6Parser4Type* Nr_innerT = NrmM2x4Nira8Analyzer15AnalyzerContext_unwrapWeakRef((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_targetType);
     if ((Nr_innerT == NULL)) {
-        NrM2x4Nira6Parser4Node* Nry__rc_t3740 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_valNode));
+        NrM2x4Nira6Parser4Node* Nry__rc_t3744 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_valNode));
         NrxRelease(Nr_innerT);
         NrxRelease(Nr_valNode);
         NrxRelease(Nr_targetType);
-        return Nry__rc_t3740;
+        return Nry__rc_t3744;
     }
-    NrM2x4Nira6Parser2ID* Nry__rc_t3741 = NrnM2x4Nira6Parser2ID(((NrM2x4Nira6Parser4Node*)Nr_valNode)->Nr_range, NrxConstString("WeakRef", 7ULL));
-    NrAM2x4Nira6Parser11TypeLiteral Nry__rc_t3742 = NryMkarr_NryTmp872(NrnM2x4Nira6Parser11TypeLiteral(((NrM2x4Nira6Parser4Node*)Nr_valNode)->Nr_range, Nr_innerT));
-    NrM2x4Nira6Parser11GenericArgs* Nr_ga = NrnM2x4Nira6Parser11GenericArgs(((NrM2x4Nira6Parser4Node*)Nr_valNode)->Nr_range, ((NrM2x4Nira6Parser4Node*)Nry__rc_t3741), Nry__rc_t3742);
-    NrrrAM2x4Nira6Parser11TypeLiteral(Nry__rc_t3742);
-    NrxRelease(Nry__rc_t3741);
-    NrM2x4Nira6Parser4Type* Nry__rc_t3743 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_targetType));
+    NrM2x4Nira6Parser2ID* Nry__rc_t3745 = NrnM2x4Nira6Parser2ID(((NrM2x4Nira6Parser4Node*)Nr_valNode)->Nr_range, NrxConstString("WeakRef", 7ULL));
+    NrAM2x4Nira6Parser11TypeLiteral Nry__rc_t3746 = NryMkarr_NryTmp872(NrnM2x4Nira6Parser11TypeLiteral(((NrM2x4Nira6Parser4Node*)Nr_valNode)->Nr_range, Nr_innerT));
+    NrM2x4Nira6Parser11GenericArgs* Nr_ga = NrnM2x4Nira6Parser11GenericArgs(((NrM2x4Nira6Parser4Node*)Nr_valNode)->Nr_range, ((NrM2x4Nira6Parser4Node*)Nry__rc_t3745), Nry__rc_t3746);
+    NrrrAM2x4Nira6Parser11TypeLiteral(Nry__rc_t3746);
+    NrxRelease(Nry__rc_t3745);
+    NrM2x4Nira6Parser4Type* Nry__rc_t3747 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_targetType));
     NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_ga)->Nr_type);
-    ((NrM2x4Nira6Parser4Node*)Nr_ga)->Nr_type = Nry__rc_t3743;
+    ((NrM2x4Nira6Parser4Node*)Nr_ga)->Nr_type = Nry__rc_t3747;
     if ((Nr_valNode != NULL && NrxIsSubclass(((NrxObject*)Nr_valNode)->type_info, &Nrti_NrM2x4Nira6Parser11NullLiteral))) {
-        NrAM2x4Nira6Parser4Node Nry__rc_t3744 = ((NrAM2x4Nira6Parser4Node){ .heap = NULL });
-        NrM2x4Nira6Parser4Call* Nr_c = NrnM2x4Nira6Parser4Call(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser11NullLiteral*)(Nr_valNode)))->Nr_range, ((NrM2x4Nira6Parser4Node*)Nr_ga), Nry__rc_t3744);
-        NrrrAM2x4Nira6Parser4Node(Nry__rc_t3744);
-        NrM2x4Nira6Parser4Type* Nry__rc_t3745 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_targetType));
+        NrAM2x4Nira6Parser4Node Nry__rc_t3748 = ((NrAM2x4Nira6Parser4Node){ .heap = NULL });
+        NrM2x4Nira6Parser4Call* Nr_c = NrnM2x4Nira6Parser4Call(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser11NullLiteral*)(Nr_valNode)))->Nr_range, ((NrM2x4Nira6Parser4Node*)Nr_ga), Nry__rc_t3748);
+        NrrrAM2x4Nira6Parser4Node(Nry__rc_t3748);
+        NrM2x4Nira6Parser4Type* Nry__rc_t3749 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_targetType));
         NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_c)->Nr_type);
-        ((NrM2x4Nira6Parser4Node*)Nr_c)->Nr_type = Nry__rc_t3745;
-        NrM2x4Nira6Parser4Call* Nry__rc_t3746 = ((NrM2x4Nira6Parser4Call*)NrxRetain(Nr_c));
+        ((NrM2x4Nira6Parser4Node*)Nr_c)->Nr_type = Nry__rc_t3749;
+        NrM2x4Nira6Parser4Call* Nry__rc_t3750 = ((NrM2x4Nira6Parser4Call*)NrxRetain(Nr_c));
         NrxRelease(Nr_c);
         NrxRelease(Nr_ga);
         NrxRelease(Nr_innerT);
         NrxRelease(Nr_valNode);
         NrxRelease(Nr_targetType);
-        return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3746);
+        return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3750);
     }
-    NrAM2x4Nira6Parser4Node Nry__rc_t3747 = NryMkarr_NryTmp873(((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_valNode)));
-    NrM2x4Nira6Parser4Call* Nr_c = NrnM2x4Nira6Parser4Call(((NrM2x4Nira6Parser4Node*)Nr_valNode)->Nr_range, ((NrM2x4Nira6Parser4Node*)Nr_ga), Nry__rc_t3747);
-    NrrrAM2x4Nira6Parser4Node(Nry__rc_t3747);
-    NrM2x4Nira6Parser4Type* Nry__rc_t3748 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_targetType));
+    NrAM2x4Nira6Parser4Node Nry__rc_t3751 = NryMkarr_NryTmp873(((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_valNode)));
+    NrM2x4Nira6Parser4Call* Nr_c = NrnM2x4Nira6Parser4Call(((NrM2x4Nira6Parser4Node*)Nr_valNode)->Nr_range, ((NrM2x4Nira6Parser4Node*)Nr_ga), Nry__rc_t3751);
+    NrrrAM2x4Nira6Parser4Node(Nry__rc_t3751);
+    NrM2x4Nira6Parser4Type* Nry__rc_t3752 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_targetType));
     NrxRelease(((NrM2x4Nira6Parser4Node*)Nr_c)->Nr_type);
-    ((NrM2x4Nira6Parser4Node*)Nr_c)->Nr_type = Nry__rc_t3748;
-    NrM2x4Nira6Parser4Call* Nry__rc_t3749 = ((NrM2x4Nira6Parser4Call*)NrxRetain(Nr_c));
+    ((NrM2x4Nira6Parser4Node*)Nr_c)->Nr_type = Nry__rc_t3752;
+    NrM2x4Nira6Parser4Call* Nry__rc_t3753 = ((NrM2x4Nira6Parser4Call*)NrxRetain(Nr_c));
     NrxRelease(Nr_c);
     NrxRelease(Nr_ga);
     NrxRelease(Nr_innerT);
     NrxRelease(Nr_valNode);
     NrxRelease(Nr_targetType);
-    return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3749);
+    return ((NrM2x4Nira6Parser4Node*)Nry__rc_t3753);
 }
 
 Nr_Bool NrmM2x4Nira8Analyzer13PassTypeCheck_branchAlwaysExits(NrM2x4Nira8Analyzer13PassTypeCheck* Nr_self, NrM2x4Nira6Parser4Node* Nr_branch) {
     Nr_branch = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_branch));
-    Nr_Bool Nry__rc_t3750 = NrM2x4Nira8Analyzer23narrowBranchAlwaysExits(Nr_branch);
+    Nr_Bool Nry__rc_t3754 = NrM2x4Nira8Analyzer23narrowBranchAlwaysExits(Nr_branch);
     NrxRelease(Nr_branch);
-    return Nry__rc_t3750;
+    return Nry__rc_t3754;
 }
 
 NrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10NarrowFact NrmM2x4Nira8Analyzer13PassTypeCheck_extractNarrowFacts(NrM2x4Nira8Analyzer13PassTypeCheck* Nr_self, NrM2x4Nira6Parser4Node* Nr_cond) {
     Nr_cond = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_cond));
-    NrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10NarrowFact Nry__rc_t3751 = NrM2x4Nira8Analyzer18narrowExtractFacts(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_cond);
+    NrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10NarrowFact Nry__rc_t3755 = NrM2x4Nira8Analyzer18narrowExtractFacts(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_cond);
     NrxRelease(Nr_cond);
-    return Nry__rc_t3751;
+    return Nry__rc_t3755;
 }
 
 void NrmM2x4Nira8Analyzer13PassTypeCheck_checkTypeDefaults(NrM2x4Nira8Analyzer13PassTypeCheck* Nr_self, NrM2x4Nira8Analyzer5Scope* Nr_scope, NrM2x4Nira6Parser4Type* Nr_t) {
@@ -53552,17 +52983,17 @@ void NrmM2x4Nira8Analyzer13PassTypeCheck_checkTypeDefaults(NrM2x4Nira8Analyzer13
         return;
     }
     if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser9TupleType))) {
-        NrAM2x4Nira6Parser16TupleTypeElement Nry__rc_t3752 = NrraAM2x4Nira6Parser16TupleTypeElement(((NrM2x4Nira6Parser9TupleType*)((NrM2x4Nira6Parser9TupleType*)(Nr_t)))->Nr_elements);
-        NrAM2x4Nira6Parser16TupleTypeElement NryTmp874 = Nry__rc_t3752;
+        NrAM2x4Nira6Parser16TupleTypeElement Nry__rc_t3756 = NrraAM2x4Nira6Parser16TupleTypeElement(((NrM2x4Nira6Parser9TupleType*)((NrM2x4Nira6Parser9TupleType*)(Nr_t)))->Nr_elements);
+        NrAM2x4Nira6Parser16TupleTypeElement NryTmp874 = Nry__rc_t3756;
         Nr_Int NryTmp875 = NrAM2x4Nira6Parser16TupleTypeElement_count(NryTmp874);
         for (Nr_Int NryTmp876 = 0; NryTmp876 < NryTmp875; NryTmp876++) {
             NrM2x4Nira6Parser16TupleTypeElement* Nr_el = ((NrM2x4Nira6Parser16TupleTypeElement*)NrxRetain(NryTmp874.heap->items[NryTmp876]));
             if ((((NrM2x4Nira6Parser16TupleTypeElement*)Nr_el)->Nr_defaultValue != NULL)) {
                 NrM2x4Nira6Parser4Type* Nr_fieldType = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser16TupleTypeElement*)Nr_el)->Nr_elemType, Nr_scope);
                 NrM2x4Nira6Parser4Node* Nr_checkedDef = NrmM2x4Nira8Analyzer13PassTypeCheck_checkExpr((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser16TupleTypeElement*)Nr_el)->Nr_defaultValue, Nr_fieldType);
-                NrM2x4Nira6Parser4Node* Nry__rc_t3753 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_checkedDef));
+                NrM2x4Nira6Parser4Node* Nry__rc_t3757 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_checkedDef));
                 NrxRelease(((NrM2x4Nira6Parser16TupleTypeElement*)Nr_el)->Nr_defaultValue);
-                ((NrM2x4Nira6Parser16TupleTypeElement*)Nr_el)->Nr_defaultValue = Nry__rc_t3753;
+                ((NrM2x4Nira6Parser16TupleTypeElement*)Nr_el)->Nr_defaultValue = Nry__rc_t3757;
                 if ((!NrmM2x4Nira8Analyzer15AnalyzerContext_isAssignable((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_fieldType, ((NrM2x4Nira6Parser4Node*)Nr_checkedDef)->Nr_type, ((NrM2x4Nira6Parser16TupleTypeElement*)Nr_el)->Nr_defaultValue))) {
                     NrmM2x4Nira8Analyzer13PassTypeCheck_reportTypeMismatch((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, ((NrM2x4Nira6Parser4Node*)Nr_checkedDef)->Nr_range, Nr_fieldType, ((NrM2x4Nira6Parser4Node*)Nr_checkedDef)->Nr_type);
                 }
@@ -53571,7 +53002,7 @@ void NrmM2x4Nira8Analyzer13PassTypeCheck_checkTypeDefaults(NrM2x4Nira8Analyzer13
             }
             NrxRelease(Nr_el);
         }
-        NrrrAM2x4Nira6Parser16TupleTypeElement(Nry__rc_t3752);
+        NrrrAM2x4Nira6Parser16TupleTypeElement(Nry__rc_t3756);
     } else {
         if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser9ParenType))) {
             NrmM2x4Nira8Analyzer13PassTypeCheck_checkTypeDefaults((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser9ParenType*)((NrM2x4Nira6Parser9ParenType*)(Nr_t)))->Nr_inner);
@@ -53584,13 +53015,13 @@ void NrmM2x4Nira8Analyzer13PassTypeCheck_checkTypeDefaults(NrM2x4Nira8Analyzer13
 void NrmM2x4Nira8Analyzer13PassTypeCheck_reportTypeMismatch(NrM2x4Nira8Analyzer13PassTypeCheck* Nr_self, NrM2x4Nira6Parser5Range Nr_range, NrM2x4Nira6Parser4Type* Nr_expected, NrM2x4Nira6Parser4Type* Nr_actual) {
     Nr_expected = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_expected));
     Nr_actual = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_actual));
-    Nr_String Nry__rc_t3754 = NrM2x4Nira6Parser12typeToString(Nr_expected);
-    Nr_String Nry__rc_t3755 = NrM2x4Nira6Parser12typeToString(Nr_actual);
-    Nr_String Nry__rc_t3756 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxConstString("type mismatch: expected '", 25ULL), NrxConstString("", 0ULL), false, false), Nry__rc_t3754, true, false), NrxConstString("', got '", 8ULL), true, false), Nry__rc_t3755, true, false), NrxConstString("'", 1ULL), true, false);
-    NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_range, Nry__rc_t3756);
-    Nrrr6String(Nry__rc_t3756);
-    Nrrr6String(Nry__rc_t3755);
-    Nrrr6String(Nry__rc_t3754);
+    Nr_String Nry__rc_t3758 = NrM2x4Nira6Parser12typeToString(Nr_expected);
+    Nr_String Nry__rc_t3759 = NrM2x4Nira6Parser12typeToString(Nr_actual);
+    Nr_String Nry__rc_t3760 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxConstString("type mismatch: expected '", 25ULL), NrxConstString("", 0ULL), false, false), Nry__rc_t3758, true, false), NrxConstString("', got '", 8ULL), true, false), Nry__rc_t3759, true, false), NrxConstString("'", 1ULL), true, false);
+    NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_range, Nry__rc_t3760);
+    Nrrr6String(Nry__rc_t3760);
+    Nrrr6String(Nry__rc_t3759);
+    Nrrr6String(Nry__rc_t3758);
     NrxRelease(Nr_actual);
     NrxRelease(Nr_expected);
 }
@@ -53607,9 +53038,9 @@ Nr_String NrmM2x4Nira8Analyzer13PassTypeCheck_buildInstantiationKey(NrM2x4Nira8A
             if ((Nr_i > 0LL)) {
                 NrxStringAppend(&(Nr_key), NrxConstString(",", 1ULL));
             }
-            Nr_String Nry__rc_t3757 = NrM2x4Nira6Parser12typeToString(NrAM2x4Nira6Parser4Type_get(Nr_ownerArgs, Nr_i));
-            NrxStringAppend(&(Nr_key), Nry__rc_t3757);
-            Nrrr6String(Nry__rc_t3757);
+            Nr_String Nry__rc_t3761 = NrM2x4Nira6Parser12typeToString(NrAM2x4Nira6Parser4Type_get(Nr_ownerArgs, Nr_i));
+            NrxStringAppend(&(Nr_key), Nry__rc_t3761);
+            Nrrr6String(Nry__rc_t3761);
             Nr_i = (Nr_i + 1LL);
         }
         NrxStringAppend(&(Nr_key), NrxConstString("]", 1ULL));
@@ -53620,18 +53051,18 @@ Nr_String NrmM2x4Nira8Analyzer13PassTypeCheck_buildInstantiationKey(NrM2x4Nira8A
         if ((Nr_j > 0LL)) {
             NrxStringAppend(&(Nr_key), NrxConstString(",", 1ULL));
         }
-        Nr_String Nry__rc_t3758 = NrM2x4Nira6Parser12typeToString(NrAM2x4Nira6Parser4Type_get(Nr_args, Nr_j));
-        NrxStringAppend(&(Nr_key), Nry__rc_t3758);
-        Nrrr6String(Nry__rc_t3758);
+        Nr_String Nry__rc_t3762 = NrM2x4Nira6Parser12typeToString(NrAM2x4Nira6Parser4Type_get(Nr_args, Nr_j));
+        NrxStringAppend(&(Nr_key), Nry__rc_t3762);
+        Nrrr6String(Nry__rc_t3762);
         Nr_j = (Nr_j + 1LL);
     }
     NrxStringAppend(&(Nr_key), NrxConstString(">", 1ULL));
-    Nr_String Nry__rc_t3759 = Nrra6String(Nr_key);
+    Nr_String Nry__rc_t3763 = Nrra6String(Nr_key);
     Nrrr6String(Nr_key);
     NrrrAM2x4Nira6Parser4Type(Nr_args);
     NrrrAM2x4Nira6Parser4Type(Nr_ownerArgs);
     NrxRelease(Nr_declNode);
-    return Nry__rc_t3759;
+    return Nry__rc_t3763;
 }
 
 void NrmM2x4Nira8Analyzer13PassTypeCheck_ensureMaterializedType(NrM2x4Nira8Analyzer13PassTypeCheck* Nr_self, NrM2x4Nira8Analyzer5Scope* Nr_scope, NrM2x4Nira6Parser4Type* Nr_t, NrM2x4Nira6Parser5Range Nr_range) {
@@ -53644,19 +53075,22 @@ void NrmM2x4Nira8Analyzer13PassTypeCheck_ensureMaterializedType(NrM2x4Nira8Analy
     }
     if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser11GenericType))) {
         NrmM2x4Nira8Analyzer13PassTypeCheck_ensureMaterializedType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_t)))->Nr_baseType, Nr_range);
-        NrAM2x4Nira6Parser4Type Nry__rc_t3760 = NrraAM2x4Nira6Parser4Type(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_t)))->Nr_args);
-        NrAM2x4Nira6Parser4Type NryTmp877 = Nry__rc_t3760;
+        NrAM2x4Nira6Parser4Type Nry__rc_t3764 = NrraAM2x4Nira6Parser4Type(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_t)))->Nr_args);
+        NrAM2x4Nira6Parser4Type NryTmp877 = Nry__rc_t3764;
         Nr_Int NryTmp878 = NrAM2x4Nira6Parser4Type_count(NryTmp877);
         for (Nr_Int NryTmp879 = 0; NryTmp879 < NryTmp878; NryTmp879++) {
             NrM2x4Nira6Parser4Type* Nr_a = ((NrM2x4Nira6Parser4Type*)NrxRetain(NryTmp877.heap->items[NryTmp879]));
             NrmM2x4Nira8Analyzer13PassTypeCheck_ensureMaterializedType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_a, Nr_range);
             NrxRelease(Nr_a);
         }
-        NrrrAM2x4Nira6Parser4Type(Nry__rc_t3760);
+        NrrrAM2x4Nira6Parser4Type(Nry__rc_t3764);
         NrM2x4Nira8Analyzer10SymbolInfo* Nr_baseSym = NrmM2x4Nira8Analyzer15AnalyzerContext_resolveTypeSymbol((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_t)))->Nr_baseType, Nr_scope);
         if ((((Nr_baseSym != NULL) && (((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym)->Nr_kind == NrM2x4Nira8Analyzer10SymbolKind_class) || (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym)->Nr_kind == NrM2x4Nira8Analyzer10SymbolKind_struct)))) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym)->Nr_declNode != NULL))) {
-            NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3761 = NrmM2x4Nira8Analyzer13PassTypeCheck_materializeType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_baseSym, ((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_t)))->Nr_args, Nr_range);
-            NrxRelease(Nry__rc_t3761);
+            Nr_Bool Nr_savedSkip = ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_skipBodies;
+            ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_skipBodies = 0;
+            NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3765 = NrmM2x4Nira8Analyzer13PassTypeCheck_materializeType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_baseSym, ((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_t)))->Nr_args, Nr_range);
+            NrxRelease(Nry__rc_t3765);
+            ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_skipBodies = Nr_savedSkip;
         }
         NrxRelease(Nr_baseSym);
     } else {
@@ -53677,38 +53111,38 @@ void NrmM2x4Nira8Analyzer13PassTypeCheck_ensureMaterializedType(NrM2x4Nira8Analy
                             NrmM2x4Nira8Analyzer13PassTypeCheck_ensureMaterializedType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser9ParenType*)((NrM2x4Nira6Parser9ParenType*)(Nr_t)))->Nr_inner, Nr_range);
                         } else {
                             if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser9TupleType))) {
-                                NrAM2x4Nira6Parser16TupleTypeElement Nry__rc_t3762 = NrraAM2x4Nira6Parser16TupleTypeElement(((NrM2x4Nira6Parser9TupleType*)((NrM2x4Nira6Parser9TupleType*)(Nr_t)))->Nr_elements);
-                                NrAM2x4Nira6Parser16TupleTypeElement NryTmp880 = Nry__rc_t3762;
+                                NrAM2x4Nira6Parser16TupleTypeElement Nry__rc_t3766 = NrraAM2x4Nira6Parser16TupleTypeElement(((NrM2x4Nira6Parser9TupleType*)((NrM2x4Nira6Parser9TupleType*)(Nr_t)))->Nr_elements);
+                                NrAM2x4Nira6Parser16TupleTypeElement NryTmp880 = Nry__rc_t3766;
                                 Nr_Int NryTmp881 = NrAM2x4Nira6Parser16TupleTypeElement_count(NryTmp880);
                                 for (Nr_Int NryTmp882 = 0; NryTmp882 < NryTmp881; NryTmp882++) {
                                     NrM2x4Nira6Parser16TupleTypeElement* Nr_el = ((NrM2x4Nira6Parser16TupleTypeElement*)NrxRetain(NryTmp880.heap->items[NryTmp882]));
                                     NrmM2x4Nira8Analyzer13PassTypeCheck_ensureMaterializedType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser16TupleTypeElement*)Nr_el)->Nr_elemType, Nr_range);
                                     NrxRelease(Nr_el);
                                 }
-                                NrrrAM2x4Nira6Parser16TupleTypeElement(Nry__rc_t3762);
+                                NrrrAM2x4Nira6Parser16TupleTypeElement(Nry__rc_t3766);
                             } else {
                                 if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser11ClosureType))) {
-                                    NrAM2x4Nira6Parser4Type Nry__rc_t3763 = NrraAM2x4Nira6Parser4Type(((NrM2x4Nira6Parser11ClosureType*)((NrM2x4Nira6Parser11ClosureType*)(Nr_t)))->Nr_params);
-                                    NrAM2x4Nira6Parser4Type NryTmp883 = Nry__rc_t3763;
+                                    NrAM2x4Nira6Parser4Type Nry__rc_t3767 = NrraAM2x4Nira6Parser4Type(((NrM2x4Nira6Parser11ClosureType*)((NrM2x4Nira6Parser11ClosureType*)(Nr_t)))->Nr_params);
+                                    NrAM2x4Nira6Parser4Type NryTmp883 = Nry__rc_t3767;
                                     Nr_Int NryTmp884 = NrAM2x4Nira6Parser4Type_count(NryTmp883);
                                     for (Nr_Int NryTmp885 = 0; NryTmp885 < NryTmp884; NryTmp885++) {
                                         NrM2x4Nira6Parser4Type* Nr_p = ((NrM2x4Nira6Parser4Type*)NrxRetain(NryTmp883.heap->items[NryTmp885]));
                                         NrmM2x4Nira8Analyzer13PassTypeCheck_ensureMaterializedType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_p, Nr_range);
                                         NrxRelease(Nr_p);
                                     }
-                                    NrrrAM2x4Nira6Parser4Type(Nry__rc_t3763);
+                                    NrrrAM2x4Nira6Parser4Type(Nry__rc_t3767);
                                     NrmM2x4Nira8Analyzer13PassTypeCheck_ensureMaterializedType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser11ClosureType*)((NrM2x4Nira6Parser11ClosureType*)(Nr_t)))->Nr_returnType, Nr_range);
                                 } else {
                                     if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser9UnionType))) {
-                                        NrAM2x4Nira6Parser4Type Nry__rc_t3764 = NrraAM2x4Nira6Parser4Type(((NrM2x4Nira6Parser9UnionType*)((NrM2x4Nira6Parser9UnionType*)(Nr_t)))->Nr_members);
-                                        NrAM2x4Nira6Parser4Type NryTmp886 = Nry__rc_t3764;
+                                        NrAM2x4Nira6Parser4Type Nry__rc_t3768 = NrraAM2x4Nira6Parser4Type(((NrM2x4Nira6Parser9UnionType*)((NrM2x4Nira6Parser9UnionType*)(Nr_t)))->Nr_members);
+                                        NrAM2x4Nira6Parser4Type NryTmp886 = Nry__rc_t3768;
                                         Nr_Int NryTmp887 = NrAM2x4Nira6Parser4Type_count(NryTmp886);
                                         for (Nr_Int NryTmp888 = 0; NryTmp888 < NryTmp887; NryTmp888++) {
                                             NrM2x4Nira6Parser4Type* Nr_m = ((NrM2x4Nira6Parser4Type*)NrxRetain(NryTmp886.heap->items[NryTmp888]));
                                             NrmM2x4Nira8Analyzer13PassTypeCheck_ensureMaterializedType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_m, Nr_range);
                                             NrxRelease(Nr_m);
                                         }
-                                        NrrrAM2x4Nira6Parser4Type(Nry__rc_t3764);
+                                        NrrrAM2x4Nira6Parser4Type(Nry__rc_t3768);
                                     }
                                 }
                             }
@@ -53743,25 +53177,25 @@ NrT5xN5found4BoolN9origOwnerOM2x4Nira8Analyzer10SymbolInfoN8matOwnerOM2x4Nira8An
             if (((NrxStringEq(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_curSym)->Nr_name, NrxConstString("Flags", 5ULL)) && (NrA6String_count(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_curSym)->Nr_modulePath) == 0LL)) && (NrAM2x4Nira6Parser4Type_count(Nr_matArgs) == 1LL))) {
                 NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type Nr_flRes = NrmM2x4Nira8Analyzer13PassTypeCheck_validateAndNormalizeFlags((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_matArgs, Nr_range);
                 if ((Nr_flRes.Nr_ok)) {
-                    NrAM2x4Nira6Parser4Type Nry__rc_t3765 = NrraAM2x4Nira6Parser4Type((Nr_flRes.Nr_normArgs));
+                    NrAM2x4Nira6Parser4Type Nry__rc_t3769 = NrraAM2x4Nira6Parser4Type((Nr_flRes.Nr_normArgs));
                     NrrrAM2x4Nira6Parser4Type(Nr_matArgs);
-                    Nr_matArgs = Nry__rc_t3765;
+                    Nr_matArgs = Nry__rc_t3769;
                 }
                 NrrrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type(Nr_flRes);
             }
-            NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3766 = NrmM2x4Nira8Analyzer13PassTypeCheck_materializeType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_curSym, Nr_matArgs, Nr_range);
+            NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3770 = NrmM2x4Nira8Analyzer13PassTypeCheck_materializeType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_curSym, Nr_matArgs, Nr_range);
             NrxRelease(Nr_matSym);
-            Nr_matSym = Nry__rc_t3766;
+            Nr_matSym = Nry__rc_t3770;
             NrA6String Nr_tparams = ((NrA6String){ .heap = NULL });
             if ((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_curSym)->Nr_declNode != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_curSym)->Nr_declNode)->type_info, &Nrti_NrM2x4Nira6Parser9ClassDecl))) {
-                NrA6String Nry__rc_t3767 = NrraA6String(((NrM2x4Nira6Parser9ClassDecl*)((NrM2x4Nira6Parser9ClassDecl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_curSym)->Nr_declNode)))->Nr_typeParams);
+                NrA6String Nry__rc_t3771 = NrraA6String(((NrM2x4Nira6Parser9ClassDecl*)((NrM2x4Nira6Parser9ClassDecl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_curSym)->Nr_declNode)))->Nr_typeParams);
                 NrrrA6String(Nr_tparams);
-                Nr_tparams = Nry__rc_t3767;
+                Nr_tparams = Nry__rc_t3771;
             } else {
                 if ((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_curSym)->Nr_declNode != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_curSym)->Nr_declNode)->type_info, &Nrti_NrM2x4Nira6Parser10StructDecl))) {
-                    NrA6String Nry__rc_t3768 = NrraA6String(((NrM2x4Nira6Parser10StructDecl*)((NrM2x4Nira6Parser10StructDecl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_curSym)->Nr_declNode)))->Nr_typeParams);
+                    NrA6String Nry__rc_t3772 = NrraA6String(((NrM2x4Nira6Parser10StructDecl*)((NrM2x4Nira6Parser10StructDecl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_curSym)->Nr_declNode)))->Nr_typeParams);
                     NrrrA6String(Nr_tparams);
-                    Nr_tparams = Nry__rc_t3768;
+                    Nr_tparams = Nry__rc_t3772;
                 }
             }
             if ((NrA6String_count(Nr_tparams) == NrAM2x4Nira6Parser4Type_count(Nr_matArgs))) {
@@ -53782,12 +53216,12 @@ NrT5xN5found4BoolN9origOwnerOM2x4Nira8Analyzer10SymbolInfoN8matOwnerOM2x4Nira8An
             if ((Nr_direct != NULL)) {
                 NrM2x4Nira6Parser4Type* Nr_mt = ((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_direct)->Nr_type != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_direct)->Nr_type)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown)))));
                 if (((Nr_matSym == NULL) && (NrH6StringM2x4Nira6Parser4Type_count(Nr_bindings) > 0LL))) {
-                    NrM2x4Nira6Parser4Type* Nry__rc_t3769 = NrmM2x4Nira8Analyzer15AnalyzerContext_substituteType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_mt, Nr_bindings);
+                    NrM2x4Nira6Parser4Type* Nry__rc_t3773 = NrmM2x4Nira8Analyzer15AnalyzerContext_substituteType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_mt, Nr_bindings);
                     NrxRelease(Nr_mt);
-                    Nr_mt = Nry__rc_t3769;
+                    Nr_mt = Nry__rc_t3773;
                 }
                 NrM2x4Nira6Parser4Type* Nr_canonMt = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_mt, Nr_msScope);
-                NrT5xN5found4BoolN9origOwnerOM2x4Nira8Analyzer10SymbolInfoN8matOwnerOM2x4Nira8Analyzer10SymbolInfoN6memSymOM2x4Nira8Analyzer10SymbolInfoN10memberTypeOM2x4Nira6Parser4Type Nry__rc_t3770 = (NrT5xN5found4BoolN9origOwnerOM2x4Nira8Analyzer10SymbolInfoN8matOwnerOM2x4Nira8Analyzer10SymbolInfoN6memSymOM2x4Nira8Analyzer10SymbolInfoN10memberTypeOM2x4Nira6Parser4Type){ .Nr_found = 1, .Nr_origOwner = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(Nr_curSym)), .Nr_matOwner = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(Nr_searchSym)), .Nr_memSym = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(Nr_direct)), .Nr_memberType = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_canonMt)) };
+                NrT5xN5found4BoolN9origOwnerOM2x4Nira8Analyzer10SymbolInfoN8matOwnerOM2x4Nira8Analyzer10SymbolInfoN6memSymOM2x4Nira8Analyzer10SymbolInfoN10memberTypeOM2x4Nira6Parser4Type Nry__rc_t3774 = (NrT5xN5found4BoolN9origOwnerOM2x4Nira8Analyzer10SymbolInfoN8matOwnerOM2x4Nira8Analyzer10SymbolInfoN6memSymOM2x4Nira8Analyzer10SymbolInfoN10memberTypeOM2x4Nira6Parser4Type){ .Nr_found = 1, .Nr_origOwner = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(Nr_curSym)), .Nr_matOwner = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(Nr_searchSym)), .Nr_memSym = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(Nr_direct)), .Nr_memberType = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_canonMt)) };
                 NrxRelease(Nr_canonMt);
                 NrxRelease(Nr_mt);
                 NrxRelease(Nr_direct);
@@ -53800,7 +53234,7 @@ NrT5xN5found4BoolN9origOwnerOM2x4Nira8Analyzer10SymbolInfoN8matOwnerOM2x4Nira8An
                 Nrrr6String(Nr_memberName);
                 NrxRelease(Nr_receiverType);
                 NrxRelease(Nr_scope);
-                return Nry__rc_t3770;
+                return Nry__rc_t3774;
             }
             NrxRelease(Nr_direct);
             NrxRelease(Nr_msScope);
@@ -53810,11 +53244,11 @@ NrT5xN5found4BoolN9origOwnerOM2x4Nira8Analyzer10SymbolInfoN8matOwnerOM2x4Nira8An
             if (((((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_baseType != NULL) && (((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_baseType)->Nr_type != NULL))) {
                 NrM2x4Nira6Parser4Type* Nr_nextType = NrmM2x4Nira8Analyzer15AnalyzerContext_substituteType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_baseType)->Nr_type, Nr_bindings);
                 NrM2x4Nira8Analyzer5Scope* Nr_ds = NrmM2x4Nira8Analyzer10SymbolInfo_getDeclScope((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_curSym);
-                NrM2x4Nira8Analyzer5Scope* Nry__rc_t3771 = ((Nr_ds != NULL) ? ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_ds)))) : ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_scope)))));
-                NrM2x4Nira6Parser4Type* Nry__rc_t3772 = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_nextType, Nry__rc_t3771);
+                NrM2x4Nira8Analyzer5Scope* Nry__rc_t3775 = ((Nr_ds != NULL) ? ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_ds)))) : ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_scope)))));
+                NrM2x4Nira6Parser4Type* Nry__rc_t3776 = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_nextType, Nry__rc_t3775);
                 NrxRelease(Nr_curType);
-                Nr_curType = Nry__rc_t3772;
-                NrxRelease(Nry__rc_t3771);
+                Nr_curType = Nry__rc_t3776;
+                NrxRelease(Nry__rc_t3775);
                 NrxRelease(Nr_ds);
                 NrxRelease(Nr_nextType);
                 NrxRelease(Nr_cl);
@@ -53832,12 +53266,12 @@ NrT5xN5found4BoolN9origOwnerOM2x4Nira8Analyzer10SymbolInfoN8matOwnerOM2x4Nira8An
         NrxRelease(Nr_curSym);
         break;
     }
-    NrT5xN5found4BoolN9origOwnerOM2x4Nira8Analyzer10SymbolInfoN8matOwnerOM2x4Nira8Analyzer10SymbolInfoN6memSymOM2x4Nira8Analyzer10SymbolInfoN10memberTypeOM2x4Nira6Parser4Type Nry__rc_t3773 = (NrT5xN5found4BoolN9origOwnerOM2x4Nira8Analyzer10SymbolInfoN8matOwnerOM2x4Nira8Analyzer10SymbolInfoN6memSymOM2x4Nira8Analyzer10SymbolInfoN10memberTypeOM2x4Nira6Parser4Type){ .Nr_found = 0, .Nr_origOwner = NULL, .Nr_matOwner = NULL, .Nr_memSym = NULL, .Nr_memberType = NULL };
+    NrT5xN5found4BoolN9origOwnerOM2x4Nira8Analyzer10SymbolInfoN8matOwnerOM2x4Nira8Analyzer10SymbolInfoN6memSymOM2x4Nira8Analyzer10SymbolInfoN10memberTypeOM2x4Nira6Parser4Type Nry__rc_t3777 = (NrT5xN5found4BoolN9origOwnerOM2x4Nira8Analyzer10SymbolInfoN8matOwnerOM2x4Nira8Analyzer10SymbolInfoN6memSymOM2x4Nira8Analyzer10SymbolInfoN10memberTypeOM2x4Nira6Parser4Type){ .Nr_found = 0, .Nr_origOwner = NULL, .Nr_matOwner = NULL, .Nr_memSym = NULL, .Nr_memberType = NULL };
     NrxRelease(Nr_curType);
     Nrrr6String(Nr_memberName);
     NrxRelease(Nr_receiverType);
     NrxRelease(Nr_scope);
-    return Nry__rc_t3773;
+    return Nry__rc_t3777;
 }
 
 NrT3xN5found4BoolN6memSymOM2x4Nira8Analyzer10SymbolInfoN10memberTypeOM2x4Nira6Parser4Type NrmM2x4Nira8Analyzer13PassTypeCheck_lookupMemberInTypeWithSubstitution(NrM2x4Nira8Analyzer13PassTypeCheck* Nr_self, NrM2x4Nira8Analyzer5Scope* Nr_scope, NrM2x4Nira6Parser4Type* Nr_receiverType, Nr_String Nr_memberName, NrM2x4Nira6Parser5Range Nr_range) {
@@ -53845,12 +53279,12 @@ NrT3xN5found4BoolN6memSymOM2x4Nira8Analyzer10SymbolInfoN10memberTypeOM2x4Nira6Pa
     Nr_receiverType = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_receiverType));
     Nr_memberName = Nrra6String(Nr_memberName);
     NrT5xN5found4BoolN9origOwnerOM2x4Nira8Analyzer10SymbolInfoN8matOwnerOM2x4Nira8Analyzer10SymbolInfoN6memSymOM2x4Nira8Analyzer10SymbolInfoN10memberTypeOM2x4Nira6Parser4Type Nr_r = NrmM2x4Nira8Analyzer13PassTypeCheck_findMemberAndOwner((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_scope, Nr_receiverType, Nr_memberName, Nr_range);
-    NrT3xN5found4BoolN6memSymOM2x4Nira8Analyzer10SymbolInfoN10memberTypeOM2x4Nira6Parser4Type Nry__rc_t3774 = (NrT3xN5found4BoolN6memSymOM2x4Nira8Analyzer10SymbolInfoN10memberTypeOM2x4Nira6Parser4Type){ .Nr_found = (Nr_r.Nr_found), .Nr_memSym = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain((Nr_r.Nr_memSym))), .Nr_memberType = ((NrM2x4Nira6Parser4Type*)NrxRetain((Nr_r.Nr_memberType))) };
+    NrT3xN5found4BoolN6memSymOM2x4Nira8Analyzer10SymbolInfoN10memberTypeOM2x4Nira6Parser4Type Nry__rc_t3778 = (NrT3xN5found4BoolN6memSymOM2x4Nira8Analyzer10SymbolInfoN10memberTypeOM2x4Nira6Parser4Type){ .Nr_found = (Nr_r.Nr_found), .Nr_memSym = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain((Nr_r.Nr_memSym))), .Nr_memberType = ((NrM2x4Nira6Parser4Type*)NrxRetain((Nr_r.Nr_memberType))) };
     NrrrT5xN5found4BoolN9origOwnerOM2x4Nira8Analyzer10SymbolInfoN8matOwnerOM2x4Nira8Analyzer10SymbolInfoN6memSymOM2x4Nira8Analyzer10SymbolInfoN10memberTypeOM2x4Nira6Parser4Type(Nr_r);
     Nrrr6String(Nr_memberName);
     NrxRelease(Nr_receiverType);
     NrxRelease(Nr_scope);
-    return Nry__rc_t3774;
+    return Nry__rc_t3778;
 }
 
 NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type NrmM2x4Nira8Analyzer13PassTypeCheck_validateAndNormalizeFlags(NrM2x4Nira8Analyzer13PassTypeCheck* Nr_self, NrM2x4Nira8Analyzer5Scope* Nr_useScope, NrAM2x4Nira6Parser4Type Nr_args, NrM2x4Nira6Parser5Range Nr_range) {
@@ -53858,54 +53292,54 @@ NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type NrmM2x4Nira8Analyzer13PassTypeChec
     Nr_args = NrraAM2x4Nira6Parser4Type(Nr_args);
     if (((NrAM2x4Nira6Parser4Type_count(Nr_args) != 1LL) && (NrAM2x4Nira6Parser4Type_count(Nr_args) != 2LL))) {
         NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_range, NrxConstString("Flags expects 1 or 2 type arguments", 35ULL));
-        NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type Nry__rc_t3775 = (NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type){ .Nr_ok = 0, .Nr_normArgs = NrraAM2x4Nira6Parser4Type(Nr_args) };
+        NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type Nry__rc_t3779 = (NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type){ .Nr_ok = 0, .Nr_normArgs = NrraAM2x4Nira6Parser4Type(Nr_args) };
         NrrrAM2x4Nira6Parser4Type(Nr_args);
         NrxRelease(Nr_useScope);
-        return Nry__rc_t3775;
+        return Nry__rc_t3779;
     }
     NrM2x4Nira6Parser4Type* Nr_eType = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, NrAM2x4Nira6Parser4Type_get(Nr_args, 0LL), Nr_useScope);
     if ((((Nr_eType == NULL) || (Nr_eType != NULL && NrxIsSubclass(((NrxObject*)Nr_eType)->type_info, &Nrti_NrM2x4Nira6Parser11UnknownType))) || NrmM2x4Nira8Analyzer15AnalyzerContext_containsGenericParam((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_useScope, Nr_eType))) {
-        NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type Nry__rc_t3776 = (NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type){ .Nr_ok = 0, .Nr_normArgs = NrraAM2x4Nira6Parser4Type(Nr_args) };
+        NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type Nry__rc_t3780 = (NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type){ .Nr_ok = 0, .Nr_normArgs = NrraAM2x4Nira6Parser4Type(Nr_args) };
         NrxRelease(Nr_eType);
         NrrrAM2x4Nira6Parser4Type(Nr_args);
         NrxRelease(Nr_useScope);
-        return Nry__rc_t3776;
+        return Nry__rc_t3780;
     }
-    Nr_String Nry__rc_t3777 = NrmM2x4Nira8Analyzer15AnalyzerContext_typeToKey((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_eType);
-    Nr_String Nry__rc_t3778 = ((NrAM2x4Nira6Parser4Type_count(Nr_args) == 2LL) ? (NrmM2x4Nira8Analyzer15AnalyzerContext_typeToKey((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, NrAM2x4Nira6Parser4Type_get(Nr_args, 1LL))) : (NrxConstString("", 0ULL)));
-    Nr_String Nr_errKey = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(Nry__rc_t3777, NrxConstString("", 0ULL), false, false), NrxConstString("|", 1ULL), true, false), Nry__rc_t3778, true, false);
-    Nrrr6String(Nry__rc_t3778);
-    Nrrr6String(Nry__rc_t3777);
+    Nr_String Nry__rc_t3781 = NrmM2x4Nira8Analyzer15AnalyzerContext_typeToKey((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_eType);
+    Nr_String Nry__rc_t3782 = ((NrAM2x4Nira6Parser4Type_count(Nr_args) == 2LL) ? (NrmM2x4Nira8Analyzer15AnalyzerContext_typeToKey((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, NrAM2x4Nira6Parser4Type_get(Nr_args, 1LL))) : (NrxConstString("", 0ULL)));
+    Nr_String Nr_errKey = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(Nry__rc_t3781, NrxConstString("", 0ULL), false, false), NrxConstString("|", 1ULL), true, false), Nry__rc_t3782, true, false);
+    Nrrr6String(Nry__rc_t3782);
+    Nrrr6String(Nry__rc_t3781);
     NrM2x4Nira8Analyzer10SymbolInfo* Nr_enumSym = NrmM2x4Nira8Analyzer15AnalyzerContext_resolveTypeSymbol((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_eType, Nr_useScope);
     if ((((Nr_enumSym == NULL) || (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_enumSym)->Nr_kind != NrM2x4Nira8Analyzer10SymbolKind_enum)) || (!((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_enumSym)->Nr_declNode != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_enumSym)->Nr_declNode)->type_info, &Nrti_NrM2x4Nira6Parser8EnumDecl)))))) {
         if ((!NrH6String4Bool_has(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_invalidFlagsKeys, Nr_errKey))) {
             NrH6String4Bool_set_impl(NrH6String4Bool_uniq(&(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_invalidFlagsKeys)), Nr_errKey, 1, true);
             NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_range, NrxConstString("Flags first type argument must be an enum type", 46ULL));
         }
-        NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type Nry__rc_t3779 = (NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type){ .Nr_ok = 0, .Nr_normArgs = NrraAM2x4Nira6Parser4Type(Nr_args) };
+        NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type Nry__rc_t3783 = (NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type){ .Nr_ok = 0, .Nr_normArgs = NrraAM2x4Nira6Parser4Type(Nr_args) };
         NrxRelease(Nr_enumSym);
         Nrrr6String(Nr_errKey);
         NrxRelease(Nr_eType);
         NrrrAM2x4Nira6Parser4Type(Nr_args);
         NrxRelease(Nr_useScope);
-        return Nry__rc_t3779;
+        return Nry__rc_t3783;
     }
     NrM2x4Nira6Parser8EnumDecl* Nr_en = ((NrM2x4Nira6Parser8EnumDecl*)NrxRetain(((NrM2x4Nira6Parser8EnumDecl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_enumSym)->Nr_declNode))));
     if ((NrAM2x4Nira6Parser10EnumMember_count(((NrM2x4Nira6Parser8EnumDecl*)Nr_en)->Nr_members) > 64LL)) {
         if ((!NrH6String4Bool_has(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_invalidFlagsKeys, Nr_errKey))) {
             NrH6String4Bool_set_impl(NrH6String4Bool_uniq(&(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_invalidFlagsKeys)), Nr_errKey, 1, true);
-            Nr_String Nry__rc_t3780 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxConstString("Flags enum '", 12ULL), NrxConstString("", 0ULL), false, false), ((NrM2x4Nira6Parser8EnumDecl*)Nr_en)->Nr_name, true, false), NrxConstString("' cannot have more than 64 members", 34ULL), true, false);
-            NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_range, Nry__rc_t3780);
-            Nrrr6String(Nry__rc_t3780);
+            Nr_String Nry__rc_t3784 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxConstString("Flags enum '", 12ULL), NrxConstString("", 0ULL), false, false), ((NrM2x4Nira6Parser8EnumDecl*)Nr_en)->Nr_name, true, false), NrxConstString("' cannot have more than 64 members", 34ULL), true, false);
+            NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_range, Nry__rc_t3784);
+            Nrrr6String(Nry__rc_t3784);
         }
-        NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type Nry__rc_t3781 = (NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type){ .Nr_ok = 0, .Nr_normArgs = NrraAM2x4Nira6Parser4Type(Nr_args) };
+        NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type Nry__rc_t3785 = (NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type){ .Nr_ok = 0, .Nr_normArgs = NrraAM2x4Nira6Parser4Type(Nr_args) };
         NrxRelease(Nr_en);
         NrxRelease(Nr_enumSym);
         Nrrr6String(Nr_errKey);
         NrxRelease(Nr_eType);
         NrrrAM2x4Nira6Parser4Type(Nr_args);
         NrxRelease(Nr_useScope);
-        return Nry__rc_t3781;
+        return Nry__rc_t3785;
     }
     Nr_Int Nr_i = 0LL;
     while ((Nr_i < NrAM2x4Nira6Parser10EnumMember_count(((NrM2x4Nira6Parser8EnumDecl*)Nr_en)->Nr_members))) {
@@ -53914,42 +53348,7 @@ NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type NrmM2x4Nira8Analyzer13PassTypeChec
             if ((!((((NrM2x4Nira6Parser10EnumMember*)Nr_mem)->Nr_value != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira6Parser10EnumMember*)Nr_mem)->Nr_value)->type_info, &Nrti_NrM2x4Nira6Parser10IntLiteral))))) {
                 if ((!NrH6String4Bool_has(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_invalidFlagsKeys, Nr_errKey))) {
                     NrH6String4Bool_set_impl(NrH6String4Bool_uniq(&(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_invalidFlagsKeys)), Nr_errKey, 1, true);
-                    Nr_String Nry__rc_t3782 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxConstString("Flags enum '", 12ULL), NrxConstString("", 0ULL), false, false), ((NrM2x4Nira6Parser8EnumDecl*)Nr_en)->Nr_name, true, false), NrxConstString("' member '", 10ULL), true, false), ((NrM2x4Nira6Parser10EnumMember*)Nr_mem)->Nr_name, true, false), NrxConstString("' must have a sequential integer value starting from 0", 54ULL), true, false);
-                    NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_range, Nry__rc_t3782);
-                    Nrrr6String(Nry__rc_t3782);
-                }
-                NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type Nry__rc_t3783 = (NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type){ .Nr_ok = 0, .Nr_normArgs = NrraAM2x4Nira6Parser4Type(Nr_args) };
-                NrxRelease(Nr_mem);
-                NrxRelease(Nr_en);
-                NrxRelease(Nr_enumSym);
-                Nrrr6String(Nr_errKey);
-                NrxRelease(Nr_eType);
-                NrrrAM2x4Nira6Parser4Type(Nr_args);
-                NrxRelease(Nr_useScope);
-                return Nry__rc_t3783;
-            }
-            Nr_Int Nr_iv = ((NrM2x4Nira6Parser10IntLiteral*)(((NrM2x4Nira6Parser10IntLiteral*)(((NrM2x4Nira6Parser10EnumMember*)Nr_mem)->Nr_value))))->Nr_value;
-            if (((Nr_i == 0LL) && (Nr_iv != 0LL))) {
-                if ((!NrH6String4Bool_has(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_invalidFlagsKeys, Nr_errKey))) {
-                    NrH6String4Bool_set_impl(NrH6String4Bool_uniq(&(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_invalidFlagsKeys)), Nr_errKey, 1, true);
-                    Nr_String Nry__rc_t3784 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxConstString("Flags enum '", 12ULL), NrxConstString("", 0ULL), false, false), ((NrM2x4Nira6Parser8EnumDecl*)Nr_en)->Nr_name, true, false), NrxConstString("' must start with 0", 19ULL), true, false);
-                    NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_range, Nry__rc_t3784);
-                    Nrrr6String(Nry__rc_t3784);
-                }
-                NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type Nry__rc_t3785 = (NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type){ .Nr_ok = 0, .Nr_normArgs = NrraAM2x4Nira6Parser4Type(Nr_args) };
-                NrxRelease(Nr_mem);
-                NrxRelease(Nr_en);
-                NrxRelease(Nr_enumSym);
-                Nrrr6String(Nr_errKey);
-                NrxRelease(Nr_eType);
-                NrrrAM2x4Nira6Parser4Type(Nr_args);
-                NrxRelease(Nr_useScope);
-                return Nry__rc_t3785;
-            }
-            if ((Nr_iv != Nr_i)) {
-                if ((!NrH6String4Bool_has(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_invalidFlagsKeys, Nr_errKey))) {
-                    NrH6String4Bool_set_impl(NrH6String4Bool_uniq(&(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_invalidFlagsKeys)), Nr_errKey, 1, true);
-                    Nr_String Nry__rc_t3786 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxConstString("Flags enum '", 12ULL), NrxConstString("", 0ULL), false, false), ((NrM2x4Nira6Parser8EnumDecl*)Nr_en)->Nr_name, true, false), NrxConstString("' members must be in sequential order starting from 0", 53ULL), true, false);
+                    Nr_String Nry__rc_t3786 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxConstString("Flags enum '", 12ULL), NrxConstString("", 0ULL), false, false), ((NrM2x4Nira6Parser8EnumDecl*)Nr_en)->Nr_name, true, false), NrxConstString("' member '", 10ULL), true, false), ((NrM2x4Nira6Parser10EnumMember*)Nr_mem)->Nr_name, true, false), NrxConstString("' must have a sequential integer value starting from 0", 54ULL), true, false);
                     NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_range, Nry__rc_t3786);
                     Nrrr6String(Nry__rc_t3786);
                 }
@@ -53963,6 +53362,41 @@ NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type NrmM2x4Nira8Analyzer13PassTypeChec
                 NrxRelease(Nr_useScope);
                 return Nry__rc_t3787;
             }
+            Nr_Int Nr_iv = ((NrM2x4Nira6Parser10IntLiteral*)(((NrM2x4Nira6Parser10IntLiteral*)(((NrM2x4Nira6Parser10EnumMember*)Nr_mem)->Nr_value))))->Nr_value;
+            if (((Nr_i == 0LL) && (Nr_iv != 0LL))) {
+                if ((!NrH6String4Bool_has(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_invalidFlagsKeys, Nr_errKey))) {
+                    NrH6String4Bool_set_impl(NrH6String4Bool_uniq(&(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_invalidFlagsKeys)), Nr_errKey, 1, true);
+                    Nr_String Nry__rc_t3788 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxConstString("Flags enum '", 12ULL), NrxConstString("", 0ULL), false, false), ((NrM2x4Nira6Parser8EnumDecl*)Nr_en)->Nr_name, true, false), NrxConstString("' must start with 0", 19ULL), true, false);
+                    NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_range, Nry__rc_t3788);
+                    Nrrr6String(Nry__rc_t3788);
+                }
+                NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type Nry__rc_t3789 = (NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type){ .Nr_ok = 0, .Nr_normArgs = NrraAM2x4Nira6Parser4Type(Nr_args) };
+                NrxRelease(Nr_mem);
+                NrxRelease(Nr_en);
+                NrxRelease(Nr_enumSym);
+                Nrrr6String(Nr_errKey);
+                NrxRelease(Nr_eType);
+                NrrrAM2x4Nira6Parser4Type(Nr_args);
+                NrxRelease(Nr_useScope);
+                return Nry__rc_t3789;
+            }
+            if ((Nr_iv != Nr_i)) {
+                if ((!NrH6String4Bool_has(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_invalidFlagsKeys, Nr_errKey))) {
+                    NrH6String4Bool_set_impl(NrH6String4Bool_uniq(&(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_invalidFlagsKeys)), Nr_errKey, 1, true);
+                    Nr_String Nry__rc_t3790 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxConstString("Flags enum '", 12ULL), NrxConstString("", 0ULL), false, false), ((NrM2x4Nira6Parser8EnumDecl*)Nr_en)->Nr_name, true, false), NrxConstString("' members must be in sequential order starting from 0", 53ULL), true, false);
+                    NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_range, Nry__rc_t3790);
+                    Nrrr6String(Nry__rc_t3790);
+                }
+                NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type Nry__rc_t3791 = (NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type){ .Nr_ok = 0, .Nr_normArgs = NrraAM2x4Nira6Parser4Type(Nr_args) };
+                NrxRelease(Nr_mem);
+                NrxRelease(Nr_en);
+                NrxRelease(Nr_enumSym);
+                Nrrr6String(Nr_errKey);
+                NrxRelease(Nr_eType);
+                NrrrAM2x4Nira6Parser4Type(Nr_args);
+                NrxRelease(Nr_useScope);
+                return Nry__rc_t3791;
+            }
         }
         Nr_i = (Nr_i + 1LL);
         NrxRelease(Nr_mem);
@@ -53971,7 +53405,7 @@ NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type NrmM2x4Nira8Analyzer13PassTypeChec
     if ((NrAM2x4Nira6Parser4Type_count(Nr_args) == 2LL)) {
         NrM2x4Nira6Parser4Type* Nr_uType = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, NrAM2x4Nira6Parser4Type_get(Nr_args, 1LL), Nr_useScope);
         if ((((Nr_uType == NULL) || (Nr_uType != NULL && NrxIsSubclass(((NrxObject*)Nr_uType)->type_info, &Nrti_NrM2x4Nira6Parser11UnknownType))) || NrmM2x4Nira8Analyzer15AnalyzerContext_containsGenericParam((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_useScope, Nr_uType))) {
-            NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type Nry__rc_t3788 = (NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type){ .Nr_ok = 0, .Nr_normArgs = NrraAM2x4Nira6Parser4Type(Nr_args) };
+            NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type Nry__rc_t3792 = (NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type){ .Nr_ok = 0, .Nr_normArgs = NrraAM2x4Nira6Parser4Type(Nr_args) };
             NrxRelease(Nr_uType);
             NrxRelease(Nr_storageT);
             NrxRelease(Nr_en);
@@ -53980,7 +53414,7 @@ NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type NrmM2x4Nira8Analyzer13PassTypeChec
             NrxRelease(Nr_eType);
             NrrrAM2x4Nira6Parser4Type(Nr_args);
             NrxRelease(Nr_useScope);
-            return Nry__rc_t3788;
+            return Nry__rc_t3792;
         }
         Nr_Int Nr_bits = NrmM2x4Nira8Analyzer15AnalyzerContext_unsignedIntBitWidth((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_uType);
         if ((Nr_bits == 0LL)) {
@@ -53988,7 +53422,7 @@ NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type NrmM2x4Nira8Analyzer13PassTypeChec
                 NrH6String4Bool_set_impl(NrH6String4Bool_uniq(&(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_invalidFlagsKeys)), Nr_errKey, 1, true);
                 NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_range, NrxConstString("Flags second type argument must be an unsigned integer type (UInt8, UInt16, UInt32, UInt64)", 91ULL));
             }
-            NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type Nry__rc_t3789 = (NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type){ .Nr_ok = 0, .Nr_normArgs = NrraAM2x4Nira6Parser4Type(Nr_args) };
+            NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type Nry__rc_t3793 = (NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type){ .Nr_ok = 0, .Nr_normArgs = NrraAM2x4Nira6Parser4Type(Nr_args) };
             NrxRelease(Nr_uType);
             NrxRelease(Nr_storageT);
             NrxRelease(Nr_en);
@@ -53997,16 +53431,16 @@ NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type NrmM2x4Nira8Analyzer13PassTypeChec
             NrxRelease(Nr_eType);
             NrrrAM2x4Nira6Parser4Type(Nr_args);
             NrxRelease(Nr_useScope);
-            return Nry__rc_t3789;
+            return Nry__rc_t3793;
         }
         if ((NrAM2x4Nira6Parser10EnumMember_count(((NrM2x4Nira6Parser8EnumDecl*)Nr_en)->Nr_members) > Nr_bits)) {
             if ((!NrH6String4Bool_has(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_invalidFlagsKeys, Nr_errKey))) {
                 NrH6String4Bool_set_impl(NrH6String4Bool_uniq(&(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_invalidFlagsKeys)), Nr_errKey, 1, true);
-                Nr_String Nry__rc_t3790 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxConstString("Flags enum '", 12ULL), NrxConstString("", 0ULL), false, false), ((NrM2x4Nira6Parser8EnumDecl*)Nr_en)->Nr_name, true, false), NrxConstString("' has ", 6ULL), true, false), NrxStringFromInt((Nr_Int)NrAM2x4Nira6Parser10EnumMember_count(((NrM2x4Nira6Parser8EnumDecl*)Nr_en)->Nr_members)), true, true), NrxConstString(" members, exceeding ", 20ULL), true, false), NrxStringFromInt((Nr_Int)Nr_bits), true, true), NrxConstString("-bit storage capacity", 21ULL), true, false);
-                NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_range, Nry__rc_t3790);
-                Nrrr6String(Nry__rc_t3790);
+                Nr_String Nry__rc_t3794 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(NrxConstString("Flags enum '", 12ULL), NrxConstString("", 0ULL), false, false), ((NrM2x4Nira6Parser8EnumDecl*)Nr_en)->Nr_name, true, false), NrxConstString("' has ", 6ULL), true, false), NrxStringFromInt((Nr_Int)NrAM2x4Nira6Parser10EnumMember_count(((NrM2x4Nira6Parser8EnumDecl*)Nr_en)->Nr_members)), true, true), NrxConstString(" members, exceeding ", 20ULL), true, false), NrxStringFromInt((Nr_Int)Nr_bits), true, true), NrxConstString("-bit storage capacity", 21ULL), true, false);
+                NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_range, Nry__rc_t3794);
+                Nrrr6String(Nry__rc_t3794);
             }
-            NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type Nry__rc_t3791 = (NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type){ .Nr_ok = 0, .Nr_normArgs = NrraAM2x4Nira6Parser4Type(Nr_args) };
+            NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type Nry__rc_t3795 = (NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type){ .Nr_ok = 0, .Nr_normArgs = NrraAM2x4Nira6Parser4Type(Nr_args) };
             NrxRelease(Nr_uType);
             NrxRelease(Nr_storageT);
             NrxRelease(Nr_en);
@@ -54015,18 +53449,18 @@ NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type NrmM2x4Nira8Analyzer13PassTypeChec
             NrxRelease(Nr_eType);
             NrrrAM2x4Nira6Parser4Type(Nr_args);
             NrxRelease(Nr_useScope);
-            return Nry__rc_t3791;
+            return Nry__rc_t3795;
         }
-        NrM2x4Nira6Parser4Type* Nry__rc_t3792 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_uType));
+        NrM2x4Nira6Parser4Type* Nry__rc_t3796 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_uType));
         NrxRelease(Nr_storageT);
-        Nr_storageT = Nry__rc_t3792;
+        Nr_storageT = Nry__rc_t3796;
         NrxRelease(Nr_uType);
     } else {
-        NrM2x4Nira6Parser4Type* Nry__rc_t3793 = NrmM2x4Nira8Analyzer15AnalyzerContext_autoFlagsStorageType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, NrAM2x4Nira6Parser10EnumMember_count(((NrM2x4Nira6Parser8EnumDecl*)Nr_en)->Nr_members));
+        NrM2x4Nira6Parser4Type* Nry__rc_t3797 = NrmM2x4Nira8Analyzer15AnalyzerContext_autoFlagsStorageType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, NrAM2x4Nira6Parser10EnumMember_count(((NrM2x4Nira6Parser8EnumDecl*)Nr_en)->Nr_members));
         NrxRelease(Nr_storageT);
-        Nr_storageT = Nry__rc_t3793;
+        Nr_storageT = Nry__rc_t3797;
     }
-    NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type Nry__rc_t3794 = (NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type){ .Nr_ok = 1, .Nr_normArgs = NryMkarr_NryTmp889(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_eType)), ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_storageT))) };
+    NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type Nry__rc_t3798 = (NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type){ .Nr_ok = 1, .Nr_normArgs = NryMkarr_NryTmp889(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_eType)), ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_storageT))) };
     NrxRelease(Nr_storageT);
     NrxRelease(Nr_en);
     NrxRelease(Nr_enumSym);
@@ -54034,7 +53468,7 @@ NrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type NrmM2x4Nira8Analyzer13PassTypeChec
     NrxRelease(Nr_eType);
     NrrrAM2x4Nira6Parser4Type(Nr_args);
     NrxRelease(Nr_useScope);
-    return Nry__rc_t3794;
+    return Nry__rc_t3798;
 }
 
 NrM2x4Nira8Analyzer10SymbolInfo* NrmM2x4Nira8Analyzer13PassTypeCheck_materializeType(NrM2x4Nira8Analyzer13PassTypeCheck* Nr_self, NrM2x4Nira8Analyzer5Scope* Nr_useScope, NrM2x4Nira8Analyzer10SymbolInfo* Nr_baseSym, NrAM2x4Nira6Parser4Type Nr_args, NrM2x4Nira6Parser5Range Nr_range) {
@@ -54050,14 +53484,14 @@ NrM2x4Nira8Analyzer10SymbolInfo* NrmM2x4Nira8Analyzer13PassTypeCheck_materialize
     NrM2x4Nira6Parser4Node* Nr_declNode = ((NrM2x4Nira6Parser4Node*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym)->Nr_declNode));
     NrA6String Nr_typeParams = ((NrA6String){ .heap = NULL });
     if ((Nr_declNode != NULL && NrxIsSubclass(((NrxObject*)Nr_declNode)->type_info, &Nrti_NrM2x4Nira6Parser9ClassDecl))) {
-        NrA6String Nry__rc_t3795 = NrraA6String(((NrM2x4Nira6Parser9ClassDecl*)((NrM2x4Nira6Parser9ClassDecl*)(Nr_declNode)))->Nr_typeParams);
+        NrA6String Nry__rc_t3799 = NrraA6String(((NrM2x4Nira6Parser9ClassDecl*)((NrM2x4Nira6Parser9ClassDecl*)(Nr_declNode)))->Nr_typeParams);
         NrrrA6String(Nr_typeParams);
-        Nr_typeParams = Nry__rc_t3795;
+        Nr_typeParams = Nry__rc_t3799;
     } else {
         if ((Nr_declNode != NULL && NrxIsSubclass(((NrxObject*)Nr_declNode)->type_info, &Nrti_NrM2x4Nira6Parser10StructDecl))) {
-            NrA6String Nry__rc_t3796 = NrraA6String(((NrM2x4Nira6Parser10StructDecl*)((NrM2x4Nira6Parser10StructDecl*)(Nr_declNode)))->Nr_typeParams);
+            NrA6String Nry__rc_t3800 = NrraA6String(((NrM2x4Nira6Parser10StructDecl*)((NrM2x4Nira6Parser10StructDecl*)(Nr_declNode)))->Nr_typeParams);
             NrrrA6String(Nr_typeParams);
-            Nr_typeParams = Nry__rc_t3796;
+            Nr_typeParams = Nry__rc_t3800;
         } else {
             NrrrA6String(Nr_typeParams);
             NrxRelease(Nr_declNode);
@@ -54089,9 +53523,9 @@ NrM2x4Nira8Analyzer10SymbolInfo* NrmM2x4Nira8Analyzer13PassTypeCheck_materialize
             NrxRelease(Nr_useScope);
             return NULL;
         }
-        NrAM2x4Nira6Parser4Type Nry__rc_t3797 = NrraAM2x4Nira6Parser4Type((Nr_flRes.Nr_normArgs));
+        NrAM2x4Nira6Parser4Type Nry__rc_t3801 = NrraAM2x4Nira6Parser4Type((Nr_flRes.Nr_normArgs));
         NrrrAM2x4Nira6Parser4Type(Nr_args);
-        Nr_args = Nry__rc_t3797;
+        Nr_args = Nry__rc_t3801;
         NrrrT2xN2ok4BoolN8normArgsAM2x4Nira6Parser4Type(Nr_flRes);
     }
     if ((NrAM2x4Nira6Parser4Type_count(Nr_args) != NrA6String_count(Nr_typeParams))) {
@@ -54108,14 +53542,14 @@ NrM2x4Nira8Analyzer10SymbolInfo* NrmM2x4Nira8Analyzer13PassTypeCheck_materialize
             NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_range, NrxConstString("WeakRef type argument must be a reference type", 46ULL));
         }
     }
-    NrAM2x4Nira6Parser4Type Nry__rc_t3798 = NrraAM2x4Nira6Parser4Type(Nr_args);
-    NrAM2x4Nira6Parser4Type NryTmp890 = Nry__rc_t3798;
+    NrAM2x4Nira6Parser4Type Nry__rc_t3802 = NrraAM2x4Nira6Parser4Type(Nr_args);
+    NrAM2x4Nira6Parser4Type NryTmp890 = Nry__rc_t3802;
     Nr_Int NryTmp891 = NrAM2x4Nira6Parser4Type_count(NryTmp890);
     for (Nr_Int NryTmp892 = 0; NryTmp892 < NryTmp891; NryTmp892++) {
         NrM2x4Nira6Parser4Type* Nr_a = ((NrM2x4Nira6Parser4Type*)NrxRetain(NryTmp890.heap->items[NryTmp892]));
         if (((Nr_a != NULL && NrxIsSubclass(((NrxObject*)Nr_a)->type_info, &Nrti_NrM2x4Nira6Parser11UnknownType)) || NrmM2x4Nira8Analyzer15AnalyzerContext_containsGenericParam((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_useScope, Nr_a))) {
             NrxRelease(Nr_a);
-            NrrrAM2x4Nira6Parser4Type(Nry__rc_t3798);
+            NrrrAM2x4Nira6Parser4Type(Nry__rc_t3802);
             NrrrA6String(Nr_typeParams);
             NrxRelease(Nr_declNode);
             NrrrAM2x4Nira6Parser4Type(Nr_args);
@@ -54125,20 +53559,20 @@ NrM2x4Nira8Analyzer10SymbolInfo* NrmM2x4Nira8Analyzer13PassTypeCheck_materialize
         }
         NrxRelease(Nr_a);
     }
-    NrrrAM2x4Nira6Parser4Type(Nry__rc_t3798);
+    NrrrAM2x4Nira6Parser4Type(Nry__rc_t3802);
     if (((NrxStringEq(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym)->Nr_name, NrxConstString("Task", 4ULL)) && (NrA6String_count(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym)->Nr_modulePath) == 0LL)) && (NrAM2x4Nira6Parser4Type_count(Nr_args) == 1LL))) {
         NrM2x4Nira6Parser4Type* Nr_a0 = ((NrM2x4Nira6Parser4Type*)NrxRetain(NrAM2x4Nira6Parser4Type_get(Nr_args, 0LL)));
         if (((Nr_a0 != NULL && NrxIsSubclass(((NrxObject*)Nr_a0)->type_info, &Nrti_NrM2x4Nira6Parser8UnitType)) && NrxStringEq(((NrM2x4Nira6Parser8UnitType*)((NrM2x4Nira6Parser8UnitType*)(Nr_a0)))->Nr_symbol, NrxConstString("Void", 4ULL)))) {
-            NrAM2x4Nira6Parser4Type Nry__rc_t3799 = NryMkarr_NryTmp893(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeBool)));
+            NrAM2x4Nira6Parser4Type Nry__rc_t3803 = NryMkarr_NryTmp893(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeBool)));
             NrrrAM2x4Nira6Parser4Type(Nr_args);
-            Nr_args = Nry__rc_t3799;
+            Nr_args = Nry__rc_t3803;
         }
         NrxRelease(Nr_a0);
     }
     NrAM2x4Nira6Parser4Type Nr_emptyOwnerArgs = ((NrAM2x4Nira6Parser4Type){ .heap = NULL });
     Nr_String Nr_key = NrmM2x4Nira8Analyzer13PassTypeCheck_buildInstantiationKey((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_declNode, Nr_emptyOwnerArgs, Nr_args);
     if (NrH6StringM2x4Nira8Analyzer10SymbolInfo_has(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_materializedTypes, Nr_key)) {
-        NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3800 = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(NrH6StringM2x4Nira8Analyzer10SymbolInfo_get(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_materializedTypes, Nr_key)));
+        NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3804 = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(NrH6StringM2x4Nira8Analyzer10SymbolInfo_get(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_materializedTypes, Nr_key)));
         Nrrr6String(Nr_key);
         NrrrAM2x4Nira6Parser4Type(Nr_emptyOwnerArgs);
         NrrrA6String(Nr_typeParams);
@@ -54146,7 +53580,7 @@ NrM2x4Nira8Analyzer10SymbolInfo* NrmM2x4Nira8Analyzer13PassTypeCheck_materialize
         NrrrAM2x4Nira6Parser4Type(Nr_args);
         NrxRelease(Nr_baseSym);
         NrxRelease(Nr_useScope);
-        return Nry__rc_t3800;
+        return Nry__rc_t3804;
     }
     NrH6StringM2x4Nira6Parser4Type Nr_bindings = ((NrH6StringM2x4Nira6Parser4Type){ .heap = NULL });
     Nr_Int Nr_i = 0LL;
@@ -54157,153 +53591,153 @@ NrM2x4Nira8Analyzer10SymbolInfo* NrmM2x4Nira8Analyzer13PassTypeCheck_materialize
     NrM2x4Nira6Parser4Node* Nr_clonedDecl = NrmM2x4Nira8Analyzer13PassTypeCheck_cloneAndSubRootDecl((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_declNode, Nr_bindings);
     NrM2x4Nira6Parser4Type* Nr_baseType = ((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym)->Nr_type != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym)->Nr_type)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser8UnitType(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym)->Nr_name)))));
     NrM2x4Nira8Analyzer10SymbolInfo* Nr_matSym = NrnM2x4Nira8Analyzer10SymbolInfo(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym)->Nr_name, ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym)->Nr_kind, ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym)->Nr_range);
-    NrM2x4Nira6Parser4Type* Nry__rc_t3801 = ((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser11GenericType(Nr_baseType, Nr_args));
+    NrM2x4Nira6Parser4Type* Nry__rc_t3805 = ((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser11GenericType(Nr_baseType, Nr_args));
     NrxRelease(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_matSym)->Nr_type);
-    ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_matSym)->Nr_type = Nry__rc_t3801;
-    NrM2x4Nira6Parser4Node* Nry__rc_t3802 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_clonedDecl));
+    ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_matSym)->Nr_type = Nry__rc_t3805;
+    NrM2x4Nira6Parser4Node* Nry__rc_t3806 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_clonedDecl));
     NrxRelease(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_matSym)->Nr_declNode);
-    ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_matSym)->Nr_declNode = Nry__rc_t3802;
+    ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_matSym)->Nr_declNode = Nry__rc_t3806;
     NrM2x4Nira8Analyzer5Scope* Nr_baseDs = NrmM2x4Nira8Analyzer10SymbolInfo_getDeclScope((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym);
     NrM2x4Nira8Analyzer5Scope* Nr_declSc = ((Nr_baseDs != NULL) ? ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_baseDs)))) : ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_rootScope)))));
     NrmM2x4Nira8Analyzer10SymbolInfo_setDeclScope((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_matSym, Nr_declSc);
-    NrA6String Nry__rc_t3803 = NrraA6String(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym)->Nr_modulePath);
+    NrA6String Nry__rc_t3807 = NrraA6String(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym)->Nr_modulePath);
     NrrrA6String(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_matSym)->Nr_modulePath);
-    ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_matSym)->Nr_modulePath = Nry__rc_t3803;
+    ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_matSym)->Nr_modulePath = Nry__rc_t3807;
     ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_matSym)->Nr_isOpen = ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym)->Nr_isOpen;
     NrM2x4Nira8Analyzer5Scope* Nr_memSc = NrnM2x4Nira8Analyzer5Scope(NrM2x4Nira8Analyzer9ScopeKind_typeBody, Nr_declSc);
     NrmM2x4Nira8Analyzer5Scope_setOwnerType((NrM2x4Nira8Analyzer5Scope*)Nr_memSc, Nr_matSym);
-    NrM2x4Nira8Analyzer5Scope* Nry__rc_t3804 = ((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_memSc));
+    NrM2x4Nira8Analyzer5Scope* Nry__rc_t3808 = ((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_memSc));
     NrxRelease(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_matSym)->Nr_memberScope);
-    ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_matSym)->Nr_memberScope = Nry__rc_t3804;
+    ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_matSym)->Nr_memberScope = Nry__rc_t3808;
     NrAM2x4Nira6Parser4Node Nr_members = ((NrAM2x4Nira6Parser4Node){ .heap = NULL });
     if ((Nr_clonedDecl != NULL && NrxIsSubclass(((NrxObject*)Nr_clonedDecl)->type_info, &Nrti_NrM2x4Nira6Parser9ClassDecl))) {
-        NrA6String Nry__rc_t3805 = ((NrA6String){ .heap = NULL });
+        NrA6String Nry__rc_t3809 = ((NrA6String){ .heap = NULL });
         NrrrA6String(((NrM2x4Nira6Parser9ClassDecl*)((NrM2x4Nira6Parser9ClassDecl*)(Nr_clonedDecl)))->Nr_typeParams);
-        ((NrM2x4Nira6Parser9ClassDecl*)((NrM2x4Nira6Parser9ClassDecl*)(Nr_clonedDecl)))->Nr_typeParams = Nry__rc_t3805;
-        NrAM2x4Nira6Parser4Type Nry__rc_t3806 = NrraAM2x4Nira6Parser4Type(Nr_args);
+        ((NrM2x4Nira6Parser9ClassDecl*)((NrM2x4Nira6Parser9ClassDecl*)(Nr_clonedDecl)))->Nr_typeParams = Nry__rc_t3809;
+        NrAM2x4Nira6Parser4Type Nry__rc_t3810 = NrraAM2x4Nira6Parser4Type(Nr_args);
         NrrrAM2x4Nira6Parser4Type(((NrM2x4Nira6Parser9ClassDecl*)((NrM2x4Nira6Parser9ClassDecl*)(Nr_clonedDecl)))->Nr_materializedTypeArgs);
-        ((NrM2x4Nira6Parser9ClassDecl*)((NrM2x4Nira6Parser9ClassDecl*)(Nr_clonedDecl)))->Nr_materializedTypeArgs = Nry__rc_t3806;
-        NrA6String Nry__rc_t3807 = NrraA6String(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym)->Nr_modulePath);
+        ((NrM2x4Nira6Parser9ClassDecl*)((NrM2x4Nira6Parser9ClassDecl*)(Nr_clonedDecl)))->Nr_materializedTypeArgs = Nry__rc_t3810;
+        NrA6String Nry__rc_t3811 = NrraA6String(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym)->Nr_modulePath);
         NrrrA6String(((NrM2x4Nira6Parser9ClassDecl*)((NrM2x4Nira6Parser9ClassDecl*)(Nr_clonedDecl)))->Nr_modulePath);
-        ((NrM2x4Nira6Parser9ClassDecl*)((NrM2x4Nira6Parser9ClassDecl*)(Nr_clonedDecl)))->Nr_modulePath = Nry__rc_t3807;
-        NrM2x4Nira6Parser4Type* Nry__rc_t3808 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_matSym)->Nr_type));
+        ((NrM2x4Nira6Parser9ClassDecl*)((NrM2x4Nira6Parser9ClassDecl*)(Nr_clonedDecl)))->Nr_modulePath = Nry__rc_t3811;
+        NrM2x4Nira6Parser4Type* Nry__rc_t3812 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_matSym)->Nr_type));
         NrxRelease(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9ClassDecl*)(Nr_clonedDecl)))->Nr_type);
-        ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9ClassDecl*)(Nr_clonedDecl)))->Nr_type = Nry__rc_t3808;
-        NrAM2x4Nira6Parser4Node Nry__rc_t3809 = NrraAM2x4Nira6Parser4Node(((NrM2x4Nira6Parser9ClassDecl*)((NrM2x4Nira6Parser9ClassDecl*)(Nr_clonedDecl)))->Nr_members);
+        ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9ClassDecl*)(Nr_clonedDecl)))->Nr_type = Nry__rc_t3812;
+        NrAM2x4Nira6Parser4Node Nry__rc_t3813 = NrraAM2x4Nira6Parser4Node(((NrM2x4Nira6Parser9ClassDecl*)((NrM2x4Nira6Parser9ClassDecl*)(Nr_clonedDecl)))->Nr_members);
         NrrrAM2x4Nira6Parser4Node(Nr_members);
-        Nr_members = Nry__rc_t3809;
+        Nr_members = Nry__rc_t3813;
     } else {
         if ((Nr_clonedDecl != NULL && NrxIsSubclass(((NrxObject*)Nr_clonedDecl)->type_info, &Nrti_NrM2x4Nira6Parser10StructDecl))) {
-            NrA6String Nry__rc_t3810 = ((NrA6String){ .heap = NULL });
+            NrA6String Nry__rc_t3814 = ((NrA6String){ .heap = NULL });
             NrrrA6String(((NrM2x4Nira6Parser10StructDecl*)((NrM2x4Nira6Parser10StructDecl*)(Nr_clonedDecl)))->Nr_typeParams);
-            ((NrM2x4Nira6Parser10StructDecl*)((NrM2x4Nira6Parser10StructDecl*)(Nr_clonedDecl)))->Nr_typeParams = Nry__rc_t3810;
-            NrAM2x4Nira6Parser4Type Nry__rc_t3811 = NrraAM2x4Nira6Parser4Type(Nr_args);
+            ((NrM2x4Nira6Parser10StructDecl*)((NrM2x4Nira6Parser10StructDecl*)(Nr_clonedDecl)))->Nr_typeParams = Nry__rc_t3814;
+            NrAM2x4Nira6Parser4Type Nry__rc_t3815 = NrraAM2x4Nira6Parser4Type(Nr_args);
             NrrrAM2x4Nira6Parser4Type(((NrM2x4Nira6Parser10StructDecl*)((NrM2x4Nira6Parser10StructDecl*)(Nr_clonedDecl)))->Nr_materializedTypeArgs);
-            ((NrM2x4Nira6Parser10StructDecl*)((NrM2x4Nira6Parser10StructDecl*)(Nr_clonedDecl)))->Nr_materializedTypeArgs = Nry__rc_t3811;
-            NrA6String Nry__rc_t3812 = NrraA6String(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym)->Nr_modulePath);
+            ((NrM2x4Nira6Parser10StructDecl*)((NrM2x4Nira6Parser10StructDecl*)(Nr_clonedDecl)))->Nr_materializedTypeArgs = Nry__rc_t3815;
+            NrA6String Nry__rc_t3816 = NrraA6String(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym)->Nr_modulePath);
             NrrrA6String(((NrM2x4Nira6Parser10StructDecl*)((NrM2x4Nira6Parser10StructDecl*)(Nr_clonedDecl)))->Nr_modulePath);
-            ((NrM2x4Nira6Parser10StructDecl*)((NrM2x4Nira6Parser10StructDecl*)(Nr_clonedDecl)))->Nr_modulePath = Nry__rc_t3812;
-            NrM2x4Nira6Parser4Type* Nry__rc_t3813 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_matSym)->Nr_type));
+            ((NrM2x4Nira6Parser10StructDecl*)((NrM2x4Nira6Parser10StructDecl*)(Nr_clonedDecl)))->Nr_modulePath = Nry__rc_t3816;
+            NrM2x4Nira6Parser4Type* Nry__rc_t3817 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_matSym)->Nr_type));
             NrxRelease(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser10StructDecl*)(Nr_clonedDecl)))->Nr_type);
-            ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser10StructDecl*)(Nr_clonedDecl)))->Nr_type = Nry__rc_t3813;
-            NrAM2x4Nira6Parser4Node Nry__rc_t3814 = NrraAM2x4Nira6Parser4Node(((NrM2x4Nira6Parser10StructDecl*)((NrM2x4Nira6Parser10StructDecl*)(Nr_clonedDecl)))->Nr_members);
+            ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser10StructDecl*)(Nr_clonedDecl)))->Nr_type = Nry__rc_t3817;
+            NrAM2x4Nira6Parser4Node Nry__rc_t3818 = NrraAM2x4Nira6Parser4Node(((NrM2x4Nira6Parser10StructDecl*)((NrM2x4Nira6Parser10StructDecl*)(Nr_clonedDecl)))->Nr_members);
             NrrrAM2x4Nira6Parser4Node(Nr_members);
-            Nr_members = Nry__rc_t3814;
+            Nr_members = Nry__rc_t3818;
         }
     }
-    NrAM2x4Nira6Parser4Node Nry__rc_t3815 = NrraAM2x4Nira6Parser4Node(Nr_members);
-    NrAM2x4Nira6Parser4Node NryTmp894 = Nry__rc_t3815;
+    NrAM2x4Nira6Parser4Node Nry__rc_t3819 = NrraAM2x4Nira6Parser4Node(Nr_members);
+    NrAM2x4Nira6Parser4Node NryTmp894 = Nry__rc_t3819;
     Nr_Int NryTmp895 = NrAM2x4Nira6Parser4Node_count(NryTmp894);
     for (Nr_Int NryTmp896 = 0; NryTmp896 < NryTmp895; NryTmp896++) {
         NrM2x4Nira6Parser4Node* Nr_m = ((NrM2x4Nira6Parser4Node*)NrxRetain(NryTmp894.heap->items[NryTmp896]));
         if ((Nr_m != NULL && NrxIsSubclass(((NrxObject*)Nr_m)->type_info, &Nrti_NrM2x4Nira6Parser4Decl))) {
             NrM2x4Nira8Analyzer10SymbolInfo* Nr_ms = NrnM2x4Nira8Analyzer10SymbolInfo(((NrM2x4Nira6Parser4Decl*)((NrM2x4Nira6Parser4Decl*)(Nr_m)))->Nr_symbol, NrM2x4Nira8Analyzer10SymbolKind_var, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser4Decl*)(Nr_m)))->Nr_range);
-            NrM2x4Nira6Parser4Node* Nry__rc_t3816 = ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser4Decl*)NrxRetain(((NrM2x4Nira6Parser4Decl*)(Nr_m)))));
+            NrM2x4Nira6Parser4Node* Nry__rc_t3820 = ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser4Decl*)NrxRetain(((NrM2x4Nira6Parser4Decl*)(Nr_m)))));
             NrxRelease(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms)->Nr_declNode);
-            ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms)->Nr_declNode = Nry__rc_t3816;
+            ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms)->Nr_declNode = Nry__rc_t3820;
             NrmM2x4Nira8Analyzer10SymbolInfo_setDeclScope((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms, Nr_memSc);
-            Nr_String Nry__rc_t3817 = Nrra6String(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_matSym)->Nr_name);
+            Nr_String Nry__rc_t3821 = Nrra6String(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_matSym)->Nr_name);
             Nrrr6String(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms)->Nr_ownerTypeName);
-            ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms)->Nr_ownerTypeName = Nry__rc_t3817;
-            NrA6String Nry__rc_t3818 = NrraA6String(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_matSym)->Nr_modulePath);
+            ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms)->Nr_ownerTypeName = Nry__rc_t3821;
+            NrA6String Nry__rc_t3822 = NrraA6String(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_matSym)->Nr_modulePath);
             NrrrA6String(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms)->Nr_modulePath);
-            ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms)->Nr_modulePath = Nry__rc_t3818;
+            ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms)->Nr_modulePath = Nry__rc_t3822;
             if ((((NrM2x4Nira6Parser4Decl*)((NrM2x4Nira6Parser4Decl*)(Nr_m)))->Nr_typeLiteral != NULL)) {
-                NrM2x4Nira6Parser4Type* Nry__rc_t3819 = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser4Decl*)((NrM2x4Nira6Parser4Decl*)(Nr_m)))->Nr_typeLiteral)->Nr_type, Nr_memSc);
+                NrM2x4Nira6Parser4Type* Nry__rc_t3823 = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser4Decl*)((NrM2x4Nira6Parser4Decl*)(Nr_m)))->Nr_typeLiteral)->Nr_type, Nr_memSc);
                 NrxRelease(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms)->Nr_type);
-                ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms)->Nr_type = Nry__rc_t3819;
+                ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms)->Nr_type = Nry__rc_t3823;
             }
             NrmM2x4Nira8Analyzer5Scope_define((NrM2x4Nira8Analyzer5Scope*)Nr_memSc, Nr_ms);
             NrxRelease(Nr_ms);
         } else {
             if ((Nr_m != NULL && NrxIsSubclass(((NrxObject*)Nr_m)->type_info, &Nrti_NrM2x4Nira6Parser12PropertyDecl))) {
                 NrM2x4Nira8Analyzer10SymbolInfo* Nr_ms = NrnM2x4Nira8Analyzer10SymbolInfo(((NrM2x4Nira6Parser12PropertyDecl*)((NrM2x4Nira6Parser12PropertyDecl*)(Nr_m)))->Nr_symbol, NrM2x4Nira8Analyzer10SymbolKind_property, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser12PropertyDecl*)(Nr_m)))->Nr_range);
-                NrM2x4Nira6Parser4Node* Nry__rc_t3820 = ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser12PropertyDecl*)NrxRetain(((NrM2x4Nira6Parser12PropertyDecl*)(Nr_m)))));
+                NrM2x4Nira6Parser4Node* Nry__rc_t3824 = ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser12PropertyDecl*)NrxRetain(((NrM2x4Nira6Parser12PropertyDecl*)(Nr_m)))));
                 NrxRelease(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms)->Nr_declNode);
-                ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms)->Nr_declNode = Nry__rc_t3820;
+                ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms)->Nr_declNode = Nry__rc_t3824;
                 NrmM2x4Nira8Analyzer10SymbolInfo_setDeclScope((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms, Nr_memSc);
-                Nr_String Nry__rc_t3821 = Nrra6String(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_matSym)->Nr_name);
+                Nr_String Nry__rc_t3825 = Nrra6String(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_matSym)->Nr_name);
                 Nrrr6String(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms)->Nr_ownerTypeName);
-                ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms)->Nr_ownerTypeName = Nry__rc_t3821;
-                NrA6String Nry__rc_t3822 = NrraA6String(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_matSym)->Nr_modulePath);
+                ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms)->Nr_ownerTypeName = Nry__rc_t3825;
+                NrA6String Nry__rc_t3826 = NrraA6String(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_matSym)->Nr_modulePath);
                 NrrrA6String(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms)->Nr_modulePath);
-                ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms)->Nr_modulePath = Nry__rc_t3822;
+                ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms)->Nr_modulePath = Nry__rc_t3826;
                 if ((((NrM2x4Nira6Parser12PropertyDecl*)((NrM2x4Nira6Parser12PropertyDecl*)(Nr_m)))->Nr_typeLiteral != NULL)) {
-                    NrM2x4Nira6Parser4Type* Nry__rc_t3823 = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser12PropertyDecl*)((NrM2x4Nira6Parser12PropertyDecl*)(Nr_m)))->Nr_typeLiteral)->Nr_type, Nr_memSc);
+                    NrM2x4Nira6Parser4Type* Nry__rc_t3827 = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser12PropertyDecl*)((NrM2x4Nira6Parser12PropertyDecl*)(Nr_m)))->Nr_typeLiteral)->Nr_type, Nr_memSc);
                     NrxRelease(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms)->Nr_type);
-                    ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms)->Nr_type = Nry__rc_t3823;
+                    ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms)->Nr_type = Nry__rc_t3827;
                 }
                 NrmM2x4Nira8Analyzer5Scope_define((NrM2x4Nira8Analyzer5Scope*)Nr_memSc, Nr_ms);
                 NrxRelease(Nr_ms);
             } else {
                 if ((Nr_m != NULL && NrxIsSubclass(((NrxObject*)Nr_m)->type_info, &Nrti_NrM2x4Nira6Parser8FuncDecl))) {
                     NrM2x4Nira8Analyzer10SymbolInfo* Nr_ms = NrnM2x4Nira8Analyzer10SymbolInfo(((NrM2x4Nira6Parser8FuncDecl*)((NrM2x4Nira6Parser8FuncDecl*)(Nr_m)))->Nr_name, NrM2x4Nira8Analyzer10SymbolKind_func, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser8FuncDecl*)(Nr_m)))->Nr_range);
-                    NrM2x4Nira6Parser4Node* Nry__rc_t3824 = ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser8FuncDecl*)NrxRetain(((NrM2x4Nira6Parser8FuncDecl*)(Nr_m)))));
+                    NrM2x4Nira6Parser4Node* Nry__rc_t3828 = ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser8FuncDecl*)NrxRetain(((NrM2x4Nira6Parser8FuncDecl*)(Nr_m)))));
                     NrxRelease(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms)->Nr_declNode);
-                    ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms)->Nr_declNode = Nry__rc_t3824;
+                    ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms)->Nr_declNode = Nry__rc_t3828;
                     NrmM2x4Nira8Analyzer10SymbolInfo_setDeclScope((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms, Nr_memSc);
-                    Nr_String Nry__rc_t3825 = Nrra6String(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_matSym)->Nr_name);
+                    Nr_String Nry__rc_t3829 = Nrra6String(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_matSym)->Nr_name);
                     Nrrr6String(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms)->Nr_ownerTypeName);
-                    ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms)->Nr_ownerTypeName = Nry__rc_t3825;
-                    NrA6String Nry__rc_t3826 = NrraA6String(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_matSym)->Nr_modulePath);
+                    ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms)->Nr_ownerTypeName = Nry__rc_t3829;
+                    NrA6String Nry__rc_t3830 = NrraA6String(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_matSym)->Nr_modulePath);
                     NrrrA6String(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms)->Nr_modulePath);
-                    ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms)->Nr_modulePath = Nry__rc_t3826;
+                    ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms)->Nr_modulePath = Nry__rc_t3830;
                     ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms)->Nr_isOpen = ((NrM2x4Nira6Parser8FuncDecl*)((NrM2x4Nira6Parser8FuncDecl*)(Nr_m)))->Nr_isOpen;
                     ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms)->Nr_isOverride = ((NrM2x4Nira6Parser8FuncDecl*)((NrM2x4Nira6Parser8FuncDecl*)(Nr_m)))->Nr_isOverride;
                     NrM2x4Nira8Analyzer5Scope* Nr_sigScope = NrnM2x4Nira8Analyzer5Scope(NrM2x4Nira8Analyzer9ScopeKind_function, Nr_memSc);
-                    NrA6String Nry__rc_t3827 = NrraA6String(((NrM2x4Nira6Parser8FuncDecl*)((NrM2x4Nira6Parser8FuncDecl*)(Nr_m)))->Nr_typeParams);
-                    NrA6String NryTmp897 = Nry__rc_t3827;
+                    NrA6String Nry__rc_t3831 = NrraA6String(((NrM2x4Nira6Parser8FuncDecl*)((NrM2x4Nira6Parser8FuncDecl*)(Nr_m)))->Nr_typeParams);
+                    NrA6String NryTmp897 = Nry__rc_t3831;
                     Nr_Int NryTmp898 = NrA6String_count(NryTmp897);
                     for (Nr_Int NryTmp899 = 0; NryTmp899 < NryTmp898; NryTmp899++) {
                         Nr_String Nr_tp = Nrra6String(NryTmp897.heap->items[NryTmp899]);
                         NrM2x4Nira8Analyzer10SymbolInfo* Nr_gp = NrnM2x4Nira8Analyzer10SymbolInfo(Nr_tp, NrM2x4Nira8Analyzer10SymbolKind_genericParam, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser8FuncDecl*)(Nr_m)))->Nr_range);
-                        NrM2x4Nira6Parser4Type* Nry__rc_t3828 = ((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser8UnitType(Nr_tp));
+                        NrM2x4Nira6Parser4Type* Nry__rc_t3832 = ((NrM2x4Nira6Parser4Type*)NrnM2x4Nira6Parser8UnitType(Nr_tp));
                         NrxRelease(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_gp)->Nr_type);
-                        ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_gp)->Nr_type = Nry__rc_t3828;
+                        ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_gp)->Nr_type = Nry__rc_t3832;
                         NrmM2x4Nira8Analyzer5Scope_define((NrM2x4Nira8Analyzer5Scope*)Nr_sigScope, Nr_gp);
                         NrxRelease(Nr_gp);
                         Nrrr6String(Nr_tp);
                     }
-                    NrrrA6String(Nry__rc_t3827);
-                    NrM2x4Nira6Parser4Type* Nry__rc_t3829 = NrmM2x4Nira8Analyzer13PassTypeCheck_buildFuncType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_sigScope, ((NrM2x4Nira6Parser8FuncDecl*)(Nr_m)));
+                    NrrrA6String(Nry__rc_t3831);
+                    NrM2x4Nira6Parser4Type* Nry__rc_t3833 = NrmM2x4Nira8Analyzer13PassTypeCheck_buildFuncType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_sigScope, ((NrM2x4Nira6Parser8FuncDecl*)(Nr_m)));
                     NrxRelease(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms)->Nr_type);
-                    ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms)->Nr_type = Nry__rc_t3829;
+                    ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms)->Nr_type = Nry__rc_t3833;
                     NrmM2x4Nira8Analyzer5Scope_define((NrM2x4Nira8Analyzer5Scope*)Nr_memSc, Nr_ms);
                     NrxRelease(Nr_sigScope);
                     NrxRelease(Nr_ms);
                 } else {
                     if (((Nr_m != NULL && NrxIsSubclass(((NrxObject*)Nr_m)->type_info, &Nrti_NrM2x4Nira6Parser10CreateDecl)) && (NrxStringCount(((NrM2x4Nira6Parser10CreateDecl*)((NrM2x4Nira6Parser10CreateDecl*)(Nr_m)))->Nr_name) > 0LL))) {
                         NrM2x4Nira8Analyzer10SymbolInfo* Nr_ms = NrnM2x4Nira8Analyzer10SymbolInfo(((NrM2x4Nira6Parser10CreateDecl*)((NrM2x4Nira6Parser10CreateDecl*)(Nr_m)))->Nr_name, NrM2x4Nira8Analyzer10SymbolKind_creator, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser10CreateDecl*)(Nr_m)))->Nr_range);
-                        NrM2x4Nira6Parser4Node* Nry__rc_t3830 = ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser10CreateDecl*)NrxRetain(((NrM2x4Nira6Parser10CreateDecl*)(Nr_m)))));
+                        NrM2x4Nira6Parser4Node* Nry__rc_t3834 = ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser10CreateDecl*)NrxRetain(((NrM2x4Nira6Parser10CreateDecl*)(Nr_m)))));
                         NrxRelease(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms)->Nr_declNode);
-                        ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms)->Nr_declNode = Nry__rc_t3830;
+                        ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms)->Nr_declNode = Nry__rc_t3834;
                         NrmM2x4Nira8Analyzer10SymbolInfo_setDeclScope((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms, Nr_memSc);
-                        Nr_String Nry__rc_t3831 = Nrra6String(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_matSym)->Nr_name);
+                        Nr_String Nry__rc_t3835 = Nrra6String(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_matSym)->Nr_name);
                         Nrrr6String(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms)->Nr_ownerTypeName);
-                        ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms)->Nr_ownerTypeName = Nry__rc_t3831;
-                        NrA6String Nry__rc_t3832 = NrraA6String(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_matSym)->Nr_modulePath);
+                        ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms)->Nr_ownerTypeName = Nry__rc_t3835;
+                        NrA6String Nry__rc_t3836 = NrraA6String(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_matSym)->Nr_modulePath);
                         NrrrA6String(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms)->Nr_modulePath);
-                        ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms)->Nr_modulePath = Nry__rc_t3832;
+                        ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ms)->Nr_modulePath = Nry__rc_t3836;
                         NrmM2x4Nira8Analyzer5Scope_define((NrM2x4Nira8Analyzer5Scope*)Nr_memSc, Nr_ms);
                         NrxRelease(Nr_ms);
                     }
@@ -54312,7 +53746,7 @@ NrM2x4Nira8Analyzer10SymbolInfo* NrmM2x4Nira8Analyzer13PassTypeCheck_materialize
         }
         NrxRelease(Nr_m);
     }
-    NrrrAM2x4Nira6Parser4Node(Nry__rc_t3815);
+    NrrrAM2x4Nira6Parser4Node(Nry__rc_t3819);
     NrH6StringM2x4Nira8Analyzer10SymbolInfo_set_impl(NrH6StringM2x4Nira8Analyzer10SymbolInfo_uniq(&(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_materializedTypes)), Nr_key, ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(Nr_matSym)), true);
     NrM2x4Nira8Analyzer10SymbolInfo* Nr_savedOwner = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentOwnerType));
     NrM2x4Nira6Parser4Type* Nr_savedRet = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType));
@@ -54320,39 +53754,39 @@ NrM2x4Nira8Analyzer10SymbolInfo* NrmM2x4Nira8Analyzer13PassTypeCheck_materialize
     Nr_Bool Nr_savedInFn = ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_inFunction;
     NrAM2x4Nira8Analyzer10NarrowFact Nr_savedNarrow = NrraAM2x4Nira8Analyzer10NarrowFact(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_narrowStack);
     NrAM2x4Nira6Parser4Type Nr_savedCollected = NrraAM2x4Nira6Parser4Type(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_collectedReturnTypes);
-    NrAM2x4Nira8Analyzer10NarrowFact Nry__rc_t3833 = ((NrAM2x4Nira8Analyzer10NarrowFact){ .heap = NULL });
+    NrAM2x4Nira8Analyzer10NarrowFact Nry__rc_t3837 = ((NrAM2x4Nira8Analyzer10NarrowFact){ .heap = NULL });
     NrrrAM2x4Nira8Analyzer10NarrowFact(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_narrowStack);
-    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_narrowStack = Nry__rc_t3833;
-    NrAM2x4Nira6Parser4Type Nry__rc_t3834 = ((NrAM2x4Nira6Parser4Type){ .heap = NULL });
+    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_narrowStack = Nry__rc_t3837;
+    NrAM2x4Nira6Parser4Type Nry__rc_t3838 = ((NrAM2x4Nira6Parser4Type){ .heap = NULL });
     NrrrAM2x4Nira6Parser4Type(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_collectedReturnTypes);
-    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_collectedReturnTypes = Nry__rc_t3834;
+    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_collectedReturnTypes = Nry__rc_t3838;
     ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_inFunction = 0;
     NrxRelease(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType);
     ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType = NULL;
     ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentCanThrow = 1;
     if ((Nr_clonedDecl != NULL && NrxIsSubclass(((NrxObject*)Nr_clonedDecl)->type_info, &Nrti_NrM2x4Nira6Parser9ClassDecl))) {
-        NrM2x4Nira6Parser4Node* Nry__rc_t3835 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkClassDeclWithSym((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_declSc, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9ClassDecl*)(Nr_clonedDecl))), Nr_matSym);
-        NrxRelease(Nry__rc_t3835);
+        NrM2x4Nira6Parser4Node* Nry__rc_t3839 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkClassDeclWithSym((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_declSc, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9ClassDecl*)(Nr_clonedDecl))), Nr_matSym);
+        NrxRelease(Nry__rc_t3839);
     } else {
-        NrM2x4Nira6Parser4Node* Nry__rc_t3836 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkStructDeclWithSym((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_declSc, Nr_clonedDecl, Nr_matSym);
-        NrxRelease(Nry__rc_t3836);
+        NrM2x4Nira6Parser4Node* Nry__rc_t3840 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkStructDeclWithSym((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_declSc, Nr_clonedDecl, Nr_matSym);
+        NrxRelease(Nry__rc_t3840);
     }
-    NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3837 = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(Nr_savedOwner));
+    NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3841 = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(Nr_savedOwner));
     NrxRelease(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentOwnerType);
-    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentOwnerType = Nry__rc_t3837;
-    NrM2x4Nira6Parser4Type* Nry__rc_t3838 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_savedRet));
+    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentOwnerType = Nry__rc_t3841;
+    NrM2x4Nira6Parser4Type* Nry__rc_t3842 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_savedRet));
     NrxRelease(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType);
-    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType = Nry__rc_t3838;
+    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType = Nry__rc_t3842;
     ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentCanThrow = Nr_savedThrow;
     ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_inFunction = Nr_savedInFn;
-    NrAM2x4Nira8Analyzer10NarrowFact Nry__rc_t3839 = NrraAM2x4Nira8Analyzer10NarrowFact(Nr_savedNarrow);
+    NrAM2x4Nira8Analyzer10NarrowFact Nry__rc_t3843 = NrraAM2x4Nira8Analyzer10NarrowFact(Nr_savedNarrow);
     NrrrAM2x4Nira8Analyzer10NarrowFact(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_narrowStack);
-    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_narrowStack = Nry__rc_t3839;
-    NrAM2x4Nira6Parser4Type Nry__rc_t3840 = NrraAM2x4Nira6Parser4Type(Nr_savedCollected);
+    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_narrowStack = Nry__rc_t3843;
+    NrAM2x4Nira6Parser4Type Nry__rc_t3844 = NrraAM2x4Nira6Parser4Type(Nr_savedCollected);
     NrrrAM2x4Nira6Parser4Type(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_collectedReturnTypes);
-    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_collectedReturnTypes = Nry__rc_t3840;
+    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_collectedReturnTypes = Nry__rc_t3844;
     NrAM2x4Nira6Parser4Node_append(NrAM2x4Nira6Parser4Node_uniq(&(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_materializedTopDecls)), Nr_clonedDecl);
-    NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3841 = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(Nr_matSym));
+    NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3845 = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(Nr_matSym));
     NrrrAM2x4Nira6Parser4Type(Nr_savedCollected);
     NrrrAM2x4Nira8Analyzer10NarrowFact(Nr_savedNarrow);
     NrxRelease(Nr_savedRet);
@@ -54372,7 +53806,7 @@ NrM2x4Nira8Analyzer10SymbolInfo* NrmM2x4Nira8Analyzer13PassTypeCheck_materialize
     NrrrAM2x4Nira6Parser4Type(Nr_args);
     NrxRelease(Nr_baseSym);
     NrxRelease(Nr_useScope);
-    return Nry__rc_t3841;
+    return Nry__rc_t3845;
 }
 
 NrM2x4Nira6Parser4Type* NrmM2x4Nira8Analyzer13PassTypeCheck_materializeFunc(NrM2x4Nira8Analyzer13PassTypeCheck* Nr_self, NrM2x4Nira8Analyzer5Scope* Nr_useScope, NrM2x4Nira8Analyzer10SymbolInfo* Nr_fnSym, NrM2x4Nira8Analyzer10SymbolInfo* Nr_ownerMatSym, NrM2x4Nira8Analyzer10SymbolInfo* Nr_origOwnerSym, NrAM2x4Nira6Parser4Type Nr_methodArgs, NrM2x4Nira6Parser5Range Nr_range) {
@@ -54382,76 +53816,76 @@ NrM2x4Nira6Parser4Type* NrmM2x4Nira8Analyzer13PassTypeCheck_materializeFunc(NrM2
     Nr_origOwnerSym = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(Nr_origOwnerSym));
     Nr_methodArgs = NrraAM2x4Nira6Parser4Type(Nr_methodArgs);
     if ((((Nr_fnSym == NULL) || (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_fnSym)->Nr_declNode == NULL)) || (!((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_fnSym)->Nr_declNode != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_fnSym)->Nr_declNode)->type_info, &Nrti_NrM2x4Nira6Parser8FuncDecl)))))) {
-        NrM2x4Nira6Parser4Type* Nry__rc_t3842 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
+        NrM2x4Nira6Parser4Type* Nry__rc_t3846 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
         NrrrAM2x4Nira6Parser4Type(Nr_methodArgs);
         NrxRelease(Nr_origOwnerSym);
         NrxRelease(Nr_ownerMatSym);
         NrxRelease(Nr_fnSym);
         NrxRelease(Nr_useScope);
-        return Nry__rc_t3842;
+        return Nry__rc_t3846;
     }
     NrM2x4Nira6Parser8FuncDecl* Nr_fn = ((NrM2x4Nira6Parser8FuncDecl*)NrxRetain(((NrM2x4Nira6Parser8FuncDecl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_fnSym)->Nr_declNode))));
     if ((NrA6String_count(((NrM2x4Nira6Parser8FuncDecl*)Nr_fn)->Nr_typeParams) == 0LL)) {
         if ((NrAM2x4Nira6Parser4Type_count(Nr_methodArgs) > 0LL)) {
             NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_range, NrxConstString("function is not generic", 23ULL));
         }
-        NrM2x4Nira6Parser4Type* Nry__rc_t3843 = ((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_fnSym)->Nr_type != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_fnSym)->Nr_type)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown)))));
+        NrM2x4Nira6Parser4Type* Nry__rc_t3847 = ((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_fnSym)->Nr_type != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_fnSym)->Nr_type)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown)))));
         NrxRelease(Nr_fn);
         NrrrAM2x4Nira6Parser4Type(Nr_methodArgs);
         NrxRelease(Nr_origOwnerSym);
         NrxRelease(Nr_ownerMatSym);
         NrxRelease(Nr_fnSym);
         NrxRelease(Nr_useScope);
-        return Nry__rc_t3843;
+        return Nry__rc_t3847;
     }
     if ((NrAM2x4Nira6Parser4Type_count(Nr_methodArgs) != NrA6String_count(((NrM2x4Nira6Parser8FuncDecl*)Nr_fn)->Nr_typeParams))) {
         NrmM2x4Nira8Analyzer15AnalyzerContext_reportError((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_range, NrxConstString("incorrect number of generic type arguments", 42ULL));
-        NrM2x4Nira6Parser4Type* Nry__rc_t3844 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
+        NrM2x4Nira6Parser4Type* Nry__rc_t3848 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown));
         NrxRelease(Nr_fn);
         NrrrAM2x4Nira6Parser4Type(Nr_methodArgs);
         NrxRelease(Nr_origOwnerSym);
         NrxRelease(Nr_ownerMatSym);
         NrxRelease(Nr_fnSym);
         NrxRelease(Nr_useScope);
-        return Nry__rc_t3844;
+        return Nry__rc_t3848;
     }
-    NrAM2x4Nira6Parser4Type Nry__rc_t3845 = NrraAM2x4Nira6Parser4Type(Nr_methodArgs);
-    NrAM2x4Nira6Parser4Type NryTmp900 = Nry__rc_t3845;
+    NrAM2x4Nira6Parser4Type Nry__rc_t3849 = NrraAM2x4Nira6Parser4Type(Nr_methodArgs);
+    NrAM2x4Nira6Parser4Type NryTmp900 = Nry__rc_t3849;
     Nr_Int NryTmp901 = NrAM2x4Nira6Parser4Type_count(NryTmp900);
     for (Nr_Int NryTmp902 = 0; NryTmp902 < NryTmp901; NryTmp902++) {
         NrM2x4Nira6Parser4Type* Nr_a = ((NrM2x4Nira6Parser4Type*)NrxRetain(NryTmp900.heap->items[NryTmp902]));
         if (((Nr_a != NULL && NrxIsSubclass(((NrxObject*)Nr_a)->type_info, &Nrti_NrM2x4Nira6Parser11UnknownType)) || NrmM2x4Nira8Analyzer15AnalyzerContext_containsGenericParam((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx, Nr_useScope, Nr_a))) {
-            NrM2x4Nira6Parser4Type* Nry__rc_t3846 = ((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_fnSym)->Nr_type != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_fnSym)->Nr_type)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown)))));
+            NrM2x4Nira6Parser4Type* Nry__rc_t3850 = ((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_fnSym)->Nr_type != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_fnSym)->Nr_type)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_typeUnknown)))));
             NrxRelease(Nr_a);
-            NrrrAM2x4Nira6Parser4Type(Nry__rc_t3845);
+            NrrrAM2x4Nira6Parser4Type(Nry__rc_t3849);
             NrxRelease(Nr_fn);
             NrrrAM2x4Nira6Parser4Type(Nr_methodArgs);
             NrxRelease(Nr_origOwnerSym);
             NrxRelease(Nr_ownerMatSym);
             NrxRelease(Nr_fnSym);
             NrxRelease(Nr_useScope);
-            return Nry__rc_t3846;
+            return Nry__rc_t3850;
         }
         NrxRelease(Nr_a);
     }
-    NrrrAM2x4Nira6Parser4Type(Nry__rc_t3845);
+    NrrrAM2x4Nira6Parser4Type(Nry__rc_t3849);
     NrAM2x4Nira6Parser4Type Nr_ownerArgs = ((NrAM2x4Nira6Parser4Type){ .heap = NULL });
     NrH6StringM2x4Nira6Parser4Type Nr_bindings = ((NrH6StringM2x4Nira6Parser4Type){ .heap = NULL });
     if ((((Nr_ownerMatSym != NULL) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ownerMatSym)->Nr_type != NULL)) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ownerMatSym)->Nr_type != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ownerMatSym)->Nr_type)->type_info, &Nrti_NrM2x4Nira6Parser11GenericType)))) {
-        NrAM2x4Nira6Parser4Type Nry__rc_t3847 = NrraAM2x4Nira6Parser4Type(((NrM2x4Nira6Parser11GenericType*)(((NrM2x4Nira6Parser11GenericType*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ownerMatSym)->Nr_type))))->Nr_args);
+        NrAM2x4Nira6Parser4Type Nry__rc_t3851 = NrraAM2x4Nira6Parser4Type(((NrM2x4Nira6Parser11GenericType*)(((NrM2x4Nira6Parser11GenericType*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ownerMatSym)->Nr_type))))->Nr_args);
         NrrrAM2x4Nira6Parser4Type(Nr_ownerArgs);
-        Nr_ownerArgs = Nry__rc_t3847;
+        Nr_ownerArgs = Nry__rc_t3851;
         if (((Nr_origOwnerSym != NULL) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_origOwnerSym)->Nr_declNode != NULL))) {
             NrA6String Nr_ownerParams = ((NrA6String){ .heap = NULL });
             if ((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_origOwnerSym)->Nr_declNode != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_origOwnerSym)->Nr_declNode)->type_info, &Nrti_NrM2x4Nira6Parser9ClassDecl))) {
-                NrA6String Nry__rc_t3848 = NrraA6String(((NrM2x4Nira6Parser9ClassDecl*)((NrM2x4Nira6Parser9ClassDecl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_origOwnerSym)->Nr_declNode)))->Nr_typeParams);
+                NrA6String Nry__rc_t3852 = NrraA6String(((NrM2x4Nira6Parser9ClassDecl*)((NrM2x4Nira6Parser9ClassDecl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_origOwnerSym)->Nr_declNode)))->Nr_typeParams);
                 NrrrA6String(Nr_ownerParams);
-                Nr_ownerParams = Nry__rc_t3848;
+                Nr_ownerParams = Nry__rc_t3852;
             } else {
                 if ((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_origOwnerSym)->Nr_declNode != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_origOwnerSym)->Nr_declNode)->type_info, &Nrti_NrM2x4Nira6Parser10StructDecl))) {
-                    NrA6String Nry__rc_t3849 = NrraA6String(((NrM2x4Nira6Parser10StructDecl*)((NrM2x4Nira6Parser10StructDecl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_origOwnerSym)->Nr_declNode)))->Nr_typeParams);
+                    NrA6String Nry__rc_t3853 = NrraA6String(((NrM2x4Nira6Parser10StructDecl*)((NrM2x4Nira6Parser10StructDecl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_origOwnerSym)->Nr_declNode)))->Nr_typeParams);
                     NrrrA6String(Nr_ownerParams);
-                    Nr_ownerParams = Nry__rc_t3849;
+                    Nr_ownerParams = Nry__rc_t3853;
                 }
             }
             if ((NrA6String_count(Nr_ownerParams) == NrAM2x4Nira6Parser4Type_count(Nr_ownerArgs))) {
@@ -54471,7 +53905,7 @@ NrM2x4Nira6Parser4Type* NrmM2x4Nira8Analyzer13PassTypeCheck_materializeFunc(NrM2
     }
     Nr_String Nr_key = NrmM2x4Nira8Analyzer13PassTypeCheck_buildInstantiationKey((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, ((NrM2x4Nira6Parser4Node*)Nr_fn), Nr_ownerArgs, Nr_methodArgs);
     if (NrH6StringM2x4Nira6Parser4Type_has(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_materializedFuncs, Nr_key)) {
-        NrM2x4Nira6Parser4Type* Nry__rc_t3850 = ((NrM2x4Nira6Parser4Type*)NrxRetain(NrH6StringM2x4Nira6Parser4Type_get(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_materializedFuncs, Nr_key)));
+        NrM2x4Nira6Parser4Type* Nry__rc_t3854 = ((NrM2x4Nira6Parser4Type*)NrxRetain(NrH6StringM2x4Nira6Parser4Type_get(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_materializedFuncs, Nr_key)));
         Nrrr6String(Nr_key);
         NrrrH6StringM2x4Nira6Parser4Type(Nr_bindings);
         NrrrAM2x4Nira6Parser4Type(Nr_ownerArgs);
@@ -54481,21 +53915,21 @@ NrM2x4Nira6Parser4Type* NrmM2x4Nira8Analyzer13PassTypeCheck_materializeFunc(NrM2
         NrxRelease(Nr_ownerMatSym);
         NrxRelease(Nr_fnSym);
         NrxRelease(Nr_useScope);
-        return Nry__rc_t3850;
+        return Nry__rc_t3854;
     }
     NrM2x4Nira8Analyzer5Scope* Nr_fnDs = NrmM2x4Nira8Analyzer10SymbolInfo_getDeclScope((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_fnSym);
     NrM2x4Nira8Analyzer5Scope* Nr_defScope = (((Nr_ownerMatSym != NULL) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ownerMatSym)->Nr_memberScope != NULL)) ? ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ownerMatSym)->Nr_memberScope)))) : ((NrM2x4Nira8Analyzer5Scope*)((((Nr_fnDs != NULL) ? ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_fnDs)))) : ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx)->Nr_rootScope)))))))));
     NrM2x4Nira6Parser4Node* Nr_clonedNode = NrmM2x4Nira8Analyzer13PassTypeCheck_cloneAndSubRootDecl((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, ((NrM2x4Nira6Parser4Node*)Nr_fn), Nr_bindings);
     NrM2x4Nira6Parser8FuncDecl* Nr_clonedFn = ((NrM2x4Nira6Parser8FuncDecl*)((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_clonedNode)));
-    NrA6String Nry__rc_t3851 = ((NrA6String){ .heap = NULL });
+    NrA6String Nry__rc_t3855 = ((NrA6String){ .heap = NULL });
     NrrrA6String(((NrM2x4Nira6Parser8FuncDecl*)Nr_clonedFn)->Nr_typeParams);
-    ((NrM2x4Nira6Parser8FuncDecl*)Nr_clonedFn)->Nr_typeParams = Nry__rc_t3851;
-    NrAM2x4Nira6Parser4Type Nry__rc_t3852 = NrraAM2x4Nira6Parser4Type(Nr_methodArgs);
+    ((NrM2x4Nira6Parser8FuncDecl*)Nr_clonedFn)->Nr_typeParams = Nry__rc_t3855;
+    NrAM2x4Nira6Parser4Type Nry__rc_t3856 = NrraAM2x4Nira6Parser4Type(Nr_methodArgs);
     NrrrAM2x4Nira6Parser4Type(((NrM2x4Nira6Parser8FuncDecl*)Nr_clonedFn)->Nr_materializedTypeArgs);
-    ((NrM2x4Nira6Parser8FuncDecl*)Nr_clonedFn)->Nr_materializedTypeArgs = Nry__rc_t3852;
-    NrA6String Nry__rc_t3853 = NrraA6String(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_fnSym)->Nr_modulePath);
+    ((NrM2x4Nira6Parser8FuncDecl*)Nr_clonedFn)->Nr_materializedTypeArgs = Nry__rc_t3856;
+    NrA6String Nry__rc_t3857 = NrraA6String(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_fnSym)->Nr_modulePath);
     NrrrA6String(((NrM2x4Nira6Parser8FuncDecl*)Nr_clonedFn)->Nr_modulePath);
-    ((NrM2x4Nira6Parser8FuncDecl*)Nr_clonedFn)->Nr_modulePath = Nry__rc_t3853;
+    ((NrM2x4Nira6Parser8FuncDecl*)Nr_clonedFn)->Nr_modulePath = Nry__rc_t3857;
     NrM2x4Nira6Parser4Type* Nr_concreteType = NrmM2x4Nira8Analyzer13PassTypeCheck_buildFuncType((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_defScope, Nr_clonedFn);
     NrH6StringM2x4Nira6Parser4Type_set_impl(NrH6StringM2x4Nira6Parser4Type_uniq(&(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_materializedFuncs)), Nr_key, ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_concreteType)), true);
     NrM2x4Nira8Analyzer10SymbolInfo* Nr_savedOwner = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentOwnerType));
@@ -54505,32 +53939,32 @@ NrM2x4Nira6Parser4Type* NrmM2x4Nira8Analyzer13PassTypeCheck_materializeFunc(NrM2
     NrAM2x4Nira8Analyzer10NarrowFact Nr_savedNarrow = NrraAM2x4Nira8Analyzer10NarrowFact(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_narrowStack);
     NrAM2x4Nira6Parser4Type Nr_savedCollected = NrraAM2x4Nira6Parser4Type(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_collectedReturnTypes);
     if ((Nr_ownerMatSym != NULL)) {
-        NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3854 = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(Nr_ownerMatSym));
+        NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3858 = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(Nr_ownerMatSym));
         NrxRelease(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentOwnerType);
-        ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentOwnerType = Nry__rc_t3854;
+        ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentOwnerType = Nry__rc_t3858;
     }
-    NrAM2x4Nira8Analyzer10NarrowFact Nry__rc_t3855 = ((NrAM2x4Nira8Analyzer10NarrowFact){ .heap = NULL });
+    NrAM2x4Nira8Analyzer10NarrowFact Nry__rc_t3859 = ((NrAM2x4Nira8Analyzer10NarrowFact){ .heap = NULL });
     NrrrAM2x4Nira8Analyzer10NarrowFact(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_narrowStack);
-    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_narrowStack = Nry__rc_t3855;
-    NrAM2x4Nira6Parser4Type Nry__rc_t3856 = ((NrAM2x4Nira6Parser4Type){ .heap = NULL });
+    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_narrowStack = Nry__rc_t3859;
+    NrAM2x4Nira6Parser4Type Nry__rc_t3860 = ((NrAM2x4Nira6Parser4Type){ .heap = NULL });
     NrrrAM2x4Nira6Parser4Type(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_collectedReturnTypes);
-    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_collectedReturnTypes = Nry__rc_t3856;
-    NrM2x4Nira6Parser4Node* Nry__rc_t3857 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkFuncDecl((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_defScope, Nr_clonedNode);
-    NrxRelease(Nry__rc_t3857);
-    NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3858 = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(Nr_savedOwner));
+    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_collectedReturnTypes = Nry__rc_t3860;
+    NrM2x4Nira6Parser4Node* Nry__rc_t3861 = NrmM2x4Nira8Analyzer13PassTypeCheck_checkFuncDecl((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self, Nr_defScope, Nr_clonedNode);
+    NrxRelease(Nry__rc_t3861);
+    NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3862 = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(Nr_savedOwner));
     NrxRelease(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentOwnerType);
-    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentOwnerType = Nry__rc_t3858;
-    NrM2x4Nira6Parser4Type* Nry__rc_t3859 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_savedRet));
+    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentOwnerType = Nry__rc_t3862;
+    NrM2x4Nira6Parser4Type* Nry__rc_t3863 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_savedRet));
     NrxRelease(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType);
-    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType = Nry__rc_t3859;
+    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentReturnType = Nry__rc_t3863;
     ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_currentCanThrow = Nr_savedThrow;
     ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_inFunction = Nr_savedInFn;
-    NrAM2x4Nira8Analyzer10NarrowFact Nry__rc_t3860 = NrraAM2x4Nira8Analyzer10NarrowFact(Nr_savedNarrow);
+    NrAM2x4Nira8Analyzer10NarrowFact Nry__rc_t3864 = NrraAM2x4Nira8Analyzer10NarrowFact(Nr_savedNarrow);
     NrrrAM2x4Nira8Analyzer10NarrowFact(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_narrowStack);
-    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_narrowStack = Nry__rc_t3860;
-    NrAM2x4Nira6Parser4Type Nry__rc_t3861 = NrraAM2x4Nira6Parser4Type(Nr_savedCollected);
+    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_narrowStack = Nry__rc_t3864;
+    NrAM2x4Nira6Parser4Type Nry__rc_t3865 = NrraAM2x4Nira6Parser4Type(Nr_savedCollected);
     NrrrAM2x4Nira6Parser4Type(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_collectedReturnTypes);
-    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_collectedReturnTypes = Nry__rc_t3861;
+    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_collectedReturnTypes = Nry__rc_t3865;
     if (((Nr_ownerMatSym != NULL) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ownerMatSym)->Nr_declNode != NULL))) {
         if ((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ownerMatSym)->Nr_declNode != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ownerMatSym)->Nr_declNode)->type_info, &Nrti_NrM2x4Nira6Parser9ClassDecl))) {
             NrAM2x4Nira6Parser4Node_append(NrAM2x4Nira6Parser4Node_uniq(&(((NrM2x4Nira6Parser9ClassDecl*)((NrM2x4Nira6Parser9ClassDecl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ownerMatSym)->Nr_declNode)))->Nr_members)), Nr_clonedNode);
@@ -54552,7 +53986,7 @@ NrM2x4Nira6Parser4Type* NrmM2x4Nira8Analyzer13PassTypeCheck_materializeFunc(NrM2
             NrAM2x4Nira6Parser4Node_append(NrAM2x4Nira6Parser4Node_uniq(&(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_materializedTopDecls)), Nr_clonedNode);
         }
     }
-    NrM2x4Nira6Parser4Type* Nry__rc_t3862 = ((((NrM2x4Nira6Parser4Node*)Nr_clonedFn)->Nr_type != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser4Node*)Nr_clonedFn)->Nr_type)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_concreteType)))));
+    NrM2x4Nira6Parser4Type* Nry__rc_t3866 = ((((NrM2x4Nira6Parser4Node*)Nr_clonedFn)->Nr_type != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser4Node*)Nr_clonedFn)->Nr_type)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_concreteType)))));
     NrrrAM2x4Nira6Parser4Type(Nr_savedCollected);
     NrrrAM2x4Nira8Analyzer10NarrowFact(Nr_savedNarrow);
     NrxRelease(Nr_savedRet);
@@ -54571,18 +54005,18 @@ NrM2x4Nira6Parser4Type* NrmM2x4Nira8Analyzer13PassTypeCheck_materializeFunc(NrM2
     NrxRelease(Nr_ownerMatSym);
     NrxRelease(Nr_fnSym);
     NrxRelease(Nr_useScope);
-    return Nry__rc_t3862;
+    return Nry__rc_t3866;
 }
 
 NrM2x4Nira6Parser4Node* NrmM2x4Nira8Analyzer13PassTypeCheck_cloneAndSubRootDecl(NrM2x4Nira8Analyzer13PassTypeCheck* Nr_self, NrM2x4Nira6Parser4Node* Nr_node, NrH6StringM2x4Nira6Parser4Type Nr_bindings) {
     Nr_node = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_node));
     Nr_bindings = NrraH6StringM2x4Nira6Parser4Type(Nr_bindings);
-    NrM2x4Nira8Analyzer13GenericCloner* Nry__rc_t3863 = NrnM2x4Nira8Analyzer13GenericCloner(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx);
-    NrM2x4Nira6Parser4Node* Nry__rc_t3864 = NrmM2x4Nira8Analyzer13GenericCloner_cloneAndSubRootDecl((NrM2x4Nira8Analyzer13GenericCloner*)Nry__rc_t3863, Nr_node, Nr_bindings);
-    NrxRelease(Nry__rc_t3863);
+    NrM2x4Nira8Analyzer13GenericCloner* Nry__rc_t3867 = NrnM2x4Nira8Analyzer13GenericCloner(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx);
+    NrM2x4Nira6Parser4Node* Nry__rc_t3868 = NrmM2x4Nira8Analyzer13GenericCloner_cloneAndSubRootDecl((NrM2x4Nira8Analyzer13GenericCloner*)Nry__rc_t3867, Nr_node, Nr_bindings);
+    NrxRelease(Nry__rc_t3867);
     NrrrH6StringM2x4Nira6Parser4Type(Nr_bindings);
     NrxRelease(Nr_node);
-    return Nry__rc_t3864;
+    return Nry__rc_t3868;
 }
 
 void NrcM2x4Nira8Analyzer13PassTypeCheck(NrM2x4Nira8Analyzer13PassTypeCheck* Nr_self, NrM2x4Nira8Analyzer15AnalyzerContext* Nr_ctx) {
@@ -54626,6 +54060,7 @@ void NrcM2x4Nira8Analyzer13PassTypeCheck(NrM2x4Nira8Analyzer13PassTypeCheck* Nr_
     NrAM2x4Nira6Parser4Node Nry__rc_t3050 = ((NrAM2x4Nira6Parser4Node){ .heap = NULL });
     NrrrAM2x4Nira6Parser4Node(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_knownNodes);
     ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_knownNodes = Nry__rc_t3050;
+    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_skipBodies = 0;
     NrM2x4Nira8Analyzer15AnalyzerContext* Nry__rc_t3051 = ((NrM2x4Nira8Analyzer15AnalyzerContext*)NrxRetain(Nr_ctx));
     NrxRelease(((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx);
     ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_self)->Nr_ctx = Nry__rc_t3051;
@@ -54653,12 +54088,12 @@ void NrcM2x4Nira8Analyzer22_CreateValidationState(NrM2x4Nira8Analyzer22_CreateVa
     (void)Nr_self;
     Nr_ownFields = NrraH6String4Bool(Nr_ownFields);
     Nr_assignedFields = NrraH6String4Bool(Nr_assignedFields);
-    NrH6String4Bool Nry__rc_t3865 = NrraH6String4Bool(Nr_ownFields);
+    NrH6String4Bool Nry__rc_t3869 = NrraH6String4Bool(Nr_ownFields);
     NrrrH6String4Bool(((NrM2x4Nira8Analyzer22_CreateValidationState*)Nr_self)->Nr_ownFields);
-    ((NrM2x4Nira8Analyzer22_CreateValidationState*)Nr_self)->Nr_ownFields = Nry__rc_t3865;
-    NrH6String4Bool Nry__rc_t3866 = NrraH6String4Bool(Nr_assignedFields);
+    ((NrM2x4Nira8Analyzer22_CreateValidationState*)Nr_self)->Nr_ownFields = Nry__rc_t3869;
+    NrH6String4Bool Nry__rc_t3870 = NrraH6String4Bool(Nr_assignedFields);
     NrrrH6String4Bool(((NrM2x4Nira8Analyzer22_CreateValidationState*)Nr_self)->Nr_assignedFields);
-    ((NrM2x4Nira8Analyzer22_CreateValidationState*)Nr_self)->Nr_assignedFields = Nry__rc_t3866;
+    ((NrM2x4Nira8Analyzer22_CreateValidationState*)Nr_self)->Nr_assignedFields = Nry__rc_t3870;
     ((NrM2x4Nira8Analyzer22_CreateValidationState*)Nr_self)->Nr_baseCalls = Nr_baseCalls;
     ((NrM2x4Nira8Analyzer22_CreateValidationState*)Nr_self)->Nr_hasOwnFieldInit = Nr_hasOwnFieldInit;
     ((NrM2x4Nira8Analyzer22_CreateValidationState*)Nr_self)->Nr_isDerivedClass = Nr_isDerivedClass;
@@ -54689,15 +54124,15 @@ void NrcM2x4Nira8Analyzer17ModuleSourceInput(NrM2x4Nira8Analyzer17ModuleSourceIn
     Nr_filePath = Nrra6String(Nr_filePath);
     Nr_root = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_root));
     Nr_modulePath = NrraA6String(Nr_modulePath);
-    Nr_String Nry__rc_t3869 = Nrra6String(Nr_filePath);
+    Nr_String Nry__rc_t3873 = Nrra6String(Nr_filePath);
     Nrrr6String(((NrM2x4Nira8Analyzer17ModuleSourceInput*)Nr_self)->Nr_filePath);
-    ((NrM2x4Nira8Analyzer17ModuleSourceInput*)Nr_self)->Nr_filePath = Nry__rc_t3869;
-    NrM2x4Nira6Parser4Node* Nry__rc_t3870 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_root));
+    ((NrM2x4Nira8Analyzer17ModuleSourceInput*)Nr_self)->Nr_filePath = Nry__rc_t3873;
+    NrM2x4Nira6Parser4Node* Nry__rc_t3874 = ((NrM2x4Nira6Parser4Node*)NrxRetain(Nr_root));
     NrxRelease(((NrM2x4Nira8Analyzer17ModuleSourceInput*)Nr_self)->Nr_root);
-    ((NrM2x4Nira8Analyzer17ModuleSourceInput*)Nr_self)->Nr_root = Nry__rc_t3870;
-    NrA6String Nry__rc_t3871 = NrraA6String(Nr_modulePath);
+    ((NrM2x4Nira8Analyzer17ModuleSourceInput*)Nr_self)->Nr_root = Nry__rc_t3874;
+    NrA6String Nry__rc_t3875 = NrraA6String(Nr_modulePath);
     NrrrA6String(((NrM2x4Nira8Analyzer17ModuleSourceInput*)Nr_self)->Nr_modulePath);
-    ((NrM2x4Nira8Analyzer17ModuleSourceInput*)Nr_self)->Nr_modulePath = Nry__rc_t3871;
+    ((NrM2x4Nira8Analyzer17ModuleSourceInput*)Nr_self)->Nr_modulePath = Nry__rc_t3875;
     ((NrM2x4Nira8Analyzer17ModuleSourceInput*)Nr_self)->Nr_isExternal = Nr_isExternal;
     NrrrA6String(Nr_modulePath);
     NrxRelease(Nr_root);
@@ -54726,12 +54161,12 @@ void NrcM2x4Nira8Analyzer14AnalysisResult(NrM2x4Nira8Analyzer14AnalysisResult* N
     (void)Nr_self;
     NrxRelease(((NrM2x4Nira8Analyzer14AnalysisResult*)Nr_self)->Nr_root);
     ((NrM2x4Nira8Analyzer14AnalysisResult*)Nr_self)->Nr_root = NULL;
-    NrAM2x4Nira8Analyzer17ModuleSourceInput Nry__rc_t3872 = ((NrAM2x4Nira8Analyzer17ModuleSourceInput){ .heap = NULL });
+    NrAM2x4Nira8Analyzer17ModuleSourceInput Nry__rc_t3876 = ((NrAM2x4Nira8Analyzer17ModuleSourceInput){ .heap = NULL });
     NrrrAM2x4Nira8Analyzer17ModuleSourceInput(((NrM2x4Nira8Analyzer14AnalysisResult*)Nr_self)->Nr_importedFiles);
-    ((NrM2x4Nira8Analyzer14AnalysisResult*)Nr_self)->Nr_importedFiles = Nry__rc_t3872;
-    NrAM2x4Nira8Analyzer13SemanticError Nry__rc_t3873 = ((NrAM2x4Nira8Analyzer13SemanticError){ .heap = NULL });
+    ((NrM2x4Nira8Analyzer14AnalysisResult*)Nr_self)->Nr_importedFiles = Nry__rc_t3876;
+    NrAM2x4Nira8Analyzer13SemanticError Nry__rc_t3877 = ((NrAM2x4Nira8Analyzer13SemanticError){ .heap = NULL });
     NrrrAM2x4Nira8Analyzer13SemanticError(((NrM2x4Nira8Analyzer14AnalysisResult*)Nr_self)->Nr_errors);
-    ((NrM2x4Nira8Analyzer14AnalysisResult*)Nr_self)->Nr_errors = Nry__rc_t3873;
+    ((NrM2x4Nira8Analyzer14AnalysisResult*)Nr_self)->Nr_errors = Nry__rc_t3877;
 }
 
 NrM2x4Nira8Analyzer14AnalysisResult* NrnM2x4Nira8Analyzer14AnalysisResult(void) {
@@ -54754,15 +54189,15 @@ static void NrdM2x4Nira8Analyzer20ModuleAnalysisResult(NrxObject* _obj) {
 
 void NrcM2x4Nira8Analyzer20ModuleAnalysisResult(NrM2x4Nira8Analyzer20ModuleAnalysisResult* Nr_self) {
     (void)Nr_self;
-    NrAM2x4Nira8Analyzer17ModuleSourceInput Nry__rc_t3874 = ((NrAM2x4Nira8Analyzer17ModuleSourceInput){ .heap = NULL });
+    NrAM2x4Nira8Analyzer17ModuleSourceInput Nry__rc_t3878 = ((NrAM2x4Nira8Analyzer17ModuleSourceInput){ .heap = NULL });
     NrrrAM2x4Nira8Analyzer17ModuleSourceInput(((NrM2x4Nira8Analyzer20ModuleAnalysisResult*)Nr_self)->Nr_files);
-    ((NrM2x4Nira8Analyzer20ModuleAnalysisResult*)Nr_self)->Nr_files = Nry__rc_t3874;
-    NrAM2x4Nira8Analyzer17ModuleSourceInput Nry__rc_t3875 = ((NrAM2x4Nira8Analyzer17ModuleSourceInput){ .heap = NULL });
+    ((NrM2x4Nira8Analyzer20ModuleAnalysisResult*)Nr_self)->Nr_files = Nry__rc_t3878;
+    NrAM2x4Nira8Analyzer17ModuleSourceInput Nry__rc_t3879 = ((NrAM2x4Nira8Analyzer17ModuleSourceInput){ .heap = NULL });
     NrrrAM2x4Nira8Analyzer17ModuleSourceInput(((NrM2x4Nira8Analyzer20ModuleAnalysisResult*)Nr_self)->Nr_importedFiles);
-    ((NrM2x4Nira8Analyzer20ModuleAnalysisResult*)Nr_self)->Nr_importedFiles = Nry__rc_t3875;
-    NrAM2x4Nira8Analyzer13SemanticError Nry__rc_t3876 = ((NrAM2x4Nira8Analyzer13SemanticError){ .heap = NULL });
+    ((NrM2x4Nira8Analyzer20ModuleAnalysisResult*)Nr_self)->Nr_importedFiles = Nry__rc_t3879;
+    NrAM2x4Nira8Analyzer13SemanticError Nry__rc_t3880 = ((NrAM2x4Nira8Analyzer13SemanticError){ .heap = NULL });
     NrrrAM2x4Nira8Analyzer13SemanticError(((NrM2x4Nira8Analyzer20ModuleAnalysisResult*)Nr_self)->Nr_errors);
-    ((NrM2x4Nira8Analyzer20ModuleAnalysisResult*)Nr_self)->Nr_errors = Nry__rc_t3876;
+    ((NrM2x4Nira8Analyzer20ModuleAnalysisResult*)Nr_self)->Nr_errors = Nry__rc_t3880;
 }
 
 NrM2x4Nira8Analyzer20ModuleAnalysisResult* NrnM2x4Nira8Analyzer20ModuleAnalysisResult(void) {
@@ -54797,13 +54232,13 @@ NrM2x4Nira8Analyzer5Scope* NrmM2x4Nira8Analyzer10SymbolInfo_getDeclScope(NrM2x4N
 void NrmM2x4Nira8Analyzer10SymbolInfo_setDeclScope(NrM2x4Nira8Analyzer10SymbolInfo* Nr_self, NrM2x4Nira8Analyzer5Scope* Nr_s) {
     Nr_s = ((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_s));
     if ((Nr_s == NULL)) {
-        NrxWeakRef Nry__rc_t3883 = ((NrxWeakRef){NULL});
+        NrxWeakRef Nry__rc_t3887 = ((NrxWeakRef){NULL});
         NrxWeakRelease(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_self)->Nr_declScopeRef);
-        ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_self)->Nr_declScopeRef = Nry__rc_t3883;
+        ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_self)->Nr_declScopeRef = Nry__rc_t3887;
     } else {
-        NrxWeakRef Nry__rc_t3884 = NrxWeakCreate((void*)(Nr_s));
+        NrxWeakRef Nry__rc_t3888 = NrxWeakCreate((void*)(Nr_s));
         NrxWeakRelease(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_self)->Nr_declScopeRef);
-        ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_self)->Nr_declScopeRef = Nry__rc_t3884;
+        ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_self)->Nr_declScopeRef = Nry__rc_t3888;
     }
     NrxRelease(Nr_s);
 }
@@ -54817,32 +54252,32 @@ void NrcM2x4Nira8Analyzer10SymbolInfo(NrM2x4Nira8Analyzer10SymbolInfo* Nr_self, 
     ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_self)->Nr_type = NULL;
     NrxRelease(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_self)->Nr_memberScope);
     ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_self)->Nr_memberScope = NULL;
-    NrxWeakRef Nry__rc_t3877 = ((NrxWeakRef){NULL});
+    NrxWeakRef Nry__rc_t3881 = ((NrxWeakRef){NULL});
     NrxWeakRelease(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_self)->Nr_declScopeRef);
-    ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_self)->Nr_declScopeRef = Nry__rc_t3877;
-    NrA6String Nry__rc_t3878 = ((NrA6String){ .heap = NULL });
+    ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_self)->Nr_declScopeRef = Nry__rc_t3881;
+    NrA6String Nry__rc_t3882 = ((NrA6String){ .heap = NULL });
     NrrrA6String(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_self)->Nr_modulePath);
-    ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_self)->Nr_modulePath = Nry__rc_t3878;
-    Nr_String Nry__rc_t3879 = NrxConstString("", 0ULL);
+    ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_self)->Nr_modulePath = Nry__rc_t3882;
+    Nr_String Nry__rc_t3883 = NrxConstString("", 0ULL);
     Nrrr6String(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_self)->Nr_ownerTypeName);
-    ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_self)->Nr_ownerTypeName = Nry__rc_t3879;
-    Nr_String Nry__rc_t3880 = NrxConstString("", 0ULL);
+    ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_self)->Nr_ownerTypeName = Nry__rc_t3883;
+    Nr_String Nry__rc_t3884 = NrxConstString("", 0ULL);
     Nrrr6String(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_self)->Nr_declFilePath);
-    ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_self)->Nr_declFilePath = Nry__rc_t3880;
+    ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_self)->Nr_declFilePath = Nry__rc_t3884;
     ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_self)->Nr_isOpen = 0;
     ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_self)->Nr_isOverride = 0;
     ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_self)->Nr_isForeign = 0;
     ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_self)->Nr_isInitializing = 0;
     ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_self)->Nr_isAttribute = 0;
-    NrAM2x4Nira6Parser14AttributeUsage Nry__rc_t3881 = ((NrAM2x4Nira6Parser14AttributeUsage){ .heap = NULL });
+    NrAM2x4Nira6Parser14AttributeUsage Nry__rc_t3885 = ((NrAM2x4Nira6Parser14AttributeUsage){ .heap = NULL });
     NrrrAM2x4Nira6Parser14AttributeUsage(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_self)->Nr_attributes);
-    ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_self)->Nr_attributes = Nry__rc_t3881;
+    ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_self)->Nr_attributes = Nry__rc_t3885;
     NrxRelease(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_self)->Nr_cachedBaseSym);
     ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_self)->Nr_cachedBaseSym = NULL;
     ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_self)->Nr_baseSymCached = 0;
-    Nr_String Nry__rc_t3882 = Nrra6String(Nr_name);
+    Nr_String Nry__rc_t3886 = Nrra6String(Nr_name);
     Nrrr6String(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_self)->Nr_name);
-    ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_self)->Nr_name = Nry__rc_t3882;
+    ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_self)->Nr_name = Nry__rc_t3886;
     ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_self)->Nr_kind = Nr_kind;
     ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_self)->Nr_range = Nr_range;
     Nrrr6String(Nr_name);
@@ -54874,13 +54309,13 @@ NrM2x4Nira8Analyzer10SymbolInfo* NrmM2x4Nira8Analyzer5Scope_getOwnerType(NrM2x4N
 void NrmM2x4Nira8Analyzer5Scope_setOwnerType(NrM2x4Nira8Analyzer5Scope* Nr_self, NrM2x4Nira8Analyzer10SymbolInfo* Nr_sym) {
     Nr_sym = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(Nr_sym));
     if ((Nr_sym == NULL)) {
-        NrxWeakRef Nry__rc_t3889 = ((NrxWeakRef){NULL});
+        NrxWeakRef Nry__rc_t3893 = ((NrxWeakRef){NULL});
         NrxWeakRelease(((NrM2x4Nira8Analyzer5Scope*)Nr_self)->Nr_ownerTypeRef);
-        ((NrM2x4Nira8Analyzer5Scope*)Nr_self)->Nr_ownerTypeRef = Nry__rc_t3889;
+        ((NrM2x4Nira8Analyzer5Scope*)Nr_self)->Nr_ownerTypeRef = Nry__rc_t3893;
     } else {
-        NrxWeakRef Nry__rc_t3890 = NrxWeakCreate((void*)(Nr_sym));
+        NrxWeakRef Nry__rc_t3894 = NrxWeakCreate((void*)(Nr_sym));
         NrxWeakRelease(((NrM2x4Nira8Analyzer5Scope*)Nr_self)->Nr_ownerTypeRef);
-        ((NrM2x4Nira8Analyzer5Scope*)Nr_self)->Nr_ownerTypeRef = Nry__rc_t3890;
+        ((NrM2x4Nira8Analyzer5Scope*)Nr_self)->Nr_ownerTypeRef = Nry__rc_t3894;
     }
     NrxRelease(Nr_sym);
 }
@@ -54892,13 +54327,13 @@ NrM2x4Nira8Analyzer10SymbolInfo* NrmM2x4Nira8Analyzer5Scope_getOwnerFunc(NrM2x4N
 void NrmM2x4Nira8Analyzer5Scope_setOwnerFunc(NrM2x4Nira8Analyzer5Scope* Nr_self, NrM2x4Nira8Analyzer10SymbolInfo* Nr_sym) {
     Nr_sym = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(Nr_sym));
     if ((Nr_sym == NULL)) {
-        NrxWeakRef Nry__rc_t3891 = ((NrxWeakRef){NULL});
+        NrxWeakRef Nry__rc_t3895 = ((NrxWeakRef){NULL});
         NrxWeakRelease(((NrM2x4Nira8Analyzer5Scope*)Nr_self)->Nr_ownerFuncRef);
-        ((NrM2x4Nira8Analyzer5Scope*)Nr_self)->Nr_ownerFuncRef = Nry__rc_t3891;
+        ((NrM2x4Nira8Analyzer5Scope*)Nr_self)->Nr_ownerFuncRef = Nry__rc_t3895;
     } else {
-        NrxWeakRef Nry__rc_t3892 = NrxWeakCreate((void*)(Nr_sym));
+        NrxWeakRef Nry__rc_t3896 = NrxWeakCreate((void*)(Nr_sym));
         NrxWeakRelease(((NrM2x4Nira8Analyzer5Scope*)Nr_self)->Nr_ownerFuncRef);
-        ((NrM2x4Nira8Analyzer5Scope*)Nr_self)->Nr_ownerFuncRef = Nry__rc_t3892;
+        ((NrM2x4Nira8Analyzer5Scope*)Nr_self)->Nr_ownerFuncRef = Nry__rc_t3896;
     }
     NrxRelease(Nr_sym);
 }
@@ -54910,9 +54345,9 @@ NrM2x4Nira8Analyzer10SymbolInfo* NrmM2x4Nira8Analyzer5Scope_lookupLocal(NrM2x4Ni
         return NULL;
     }
     if (NrH6StringM2x4Nira8Analyzer10SymbolInfo_has(((NrM2x4Nira8Analyzer5Scope*)Nr_self)->Nr_symbols, Nr_name)) {
-        NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3893 = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(NrH6StringM2x4Nira8Analyzer10SymbolInfo_get(((NrM2x4Nira8Analyzer5Scope*)Nr_self)->Nr_symbols, Nr_name)));
+        NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3897 = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(NrH6StringM2x4Nira8Analyzer10SymbolInfo_get(((NrM2x4Nira8Analyzer5Scope*)Nr_self)->Nr_symbols, Nr_name)));
         Nrrr6String(Nr_name);
-        return Nry__rc_t3893;
+        return Nry__rc_t3897;
     }
     Nrrr6String(Nr_name);
     return NULL;
@@ -54932,19 +54367,19 @@ Nr_Bool NrmM2x4Nira8Analyzer5Scope_define(NrM2x4Nira8Analyzer5Scope* Nr_self, Nr
 void NrcM2x4Nira8Analyzer5Scope(NrM2x4Nira8Analyzer5Scope* Nr_self, NrM2x4Nira8Analyzer9ScopeKind Nr_kind, NrM2x4Nira8Analyzer5Scope* Nr_parent) {
     (void)Nr_self;
     Nr_parent = ((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_parent));
-    NrxWeakRef Nry__rc_t3885 = ((NrxWeakRef){NULL});
+    NrxWeakRef Nry__rc_t3889 = ((NrxWeakRef){NULL});
     NrxWeakRelease(((NrM2x4Nira8Analyzer5Scope*)Nr_self)->Nr_ownerTypeRef);
-    ((NrM2x4Nira8Analyzer5Scope*)Nr_self)->Nr_ownerTypeRef = Nry__rc_t3885;
-    NrxWeakRef Nry__rc_t3886 = ((NrxWeakRef){NULL});
+    ((NrM2x4Nira8Analyzer5Scope*)Nr_self)->Nr_ownerTypeRef = Nry__rc_t3889;
+    NrxWeakRef Nry__rc_t3890 = ((NrxWeakRef){NULL});
     NrxWeakRelease(((NrM2x4Nira8Analyzer5Scope*)Nr_self)->Nr_ownerFuncRef);
-    ((NrM2x4Nira8Analyzer5Scope*)Nr_self)->Nr_ownerFuncRef = Nry__rc_t3886;
-    NrH6StringM2x4Nira8Analyzer10SymbolInfo Nry__rc_t3887 = ((NrH6StringM2x4Nira8Analyzer10SymbolInfo){ .heap = NULL });
+    ((NrM2x4Nira8Analyzer5Scope*)Nr_self)->Nr_ownerFuncRef = Nry__rc_t3890;
+    NrH6StringM2x4Nira8Analyzer10SymbolInfo Nry__rc_t3891 = ((NrH6StringM2x4Nira8Analyzer10SymbolInfo){ .heap = NULL });
     NrrrH6StringM2x4Nira8Analyzer10SymbolInfo(((NrM2x4Nira8Analyzer5Scope*)Nr_self)->Nr_symbols);
-    ((NrM2x4Nira8Analyzer5Scope*)Nr_self)->Nr_symbols = Nry__rc_t3887;
+    ((NrM2x4Nira8Analyzer5Scope*)Nr_self)->Nr_symbols = Nry__rc_t3891;
     ((NrM2x4Nira8Analyzer5Scope*)Nr_self)->Nr_kind = Nr_kind;
-    NrM2x4Nira8Analyzer5Scope* Nry__rc_t3888 = ((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_parent));
+    NrM2x4Nira8Analyzer5Scope* Nry__rc_t3892 = ((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_parent));
     NrxRelease(((NrM2x4Nira8Analyzer5Scope*)Nr_self)->Nr_parent);
-    ((NrM2x4Nira8Analyzer5Scope*)Nr_self)->Nr_parent = Nry__rc_t3888;
+    ((NrM2x4Nira8Analyzer5Scope*)Nr_self)->Nr_parent = Nry__rc_t3892;
     NrxRelease(Nr_parent);
 }
 
@@ -54977,33 +54412,33 @@ void NrcM2x4Nira8Analyzer11ModuleEntry(NrM2x4Nira8Analyzer11ModuleEntry* Nr_self
     Nr_fullName = Nrra6String(Nr_fullName);
     Nr_path = NrraA6String(Nr_path);
     Nr_scope = ((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_scope));
-    NrAM2x4Nira6Parser4Node Nry__rc_t3894 = ((NrAM2x4Nira6Parser4Node){ .heap = NULL });
-    NrrrAM2x4Nira6Parser4Node(((NrM2x4Nira8Analyzer11ModuleEntry*)Nr_self)->Nr_astRoots);
-    ((NrM2x4Nira8Analyzer11ModuleEntry*)Nr_self)->Nr_astRoots = Nry__rc_t3894;
-    NrA6String Nry__rc_t3895 = ((NrA6String){ .heap = NULL });
-    NrrrA6String(((NrM2x4Nira8Analyzer11ModuleEntry*)Nr_self)->Nr_filePaths);
-    ((NrM2x4Nira8Analyzer11ModuleEntry*)Nr_self)->Nr_filePaths = Nry__rc_t3895;
-    NrAM2x4Nira6Parser4Node Nry__rc_t3896 = ((NrAM2x4Nira6Parser4Node){ .heap = NULL });
-    NrrrAM2x4Nira6Parser4Node(((NrM2x4Nira8Analyzer11ModuleEntry*)Nr_self)->Nr_ownAstRoots);
-    ((NrM2x4Nira8Analyzer11ModuleEntry*)Nr_self)->Nr_ownAstRoots = Nry__rc_t3896;
-    NrA6String Nry__rc_t3897 = ((NrA6String){ .heap = NULL });
-    NrrrA6String(((NrM2x4Nira8Analyzer11ModuleEntry*)Nr_self)->Nr_ownFilePaths);
-    ((NrM2x4Nira8Analyzer11ModuleEntry*)Nr_self)->Nr_ownFilePaths = Nry__rc_t3897;
     NrAM2x4Nira6Parser4Node Nry__rc_t3898 = ((NrAM2x4Nira6Parser4Node){ .heap = NULL });
-    NrrrAM2x4Nira6Parser4Node(((NrM2x4Nira8Analyzer11ModuleEntry*)Nr_self)->Nr_extAstRoots);
-    ((NrM2x4Nira8Analyzer11ModuleEntry*)Nr_self)->Nr_extAstRoots = Nry__rc_t3898;
+    NrrrAM2x4Nira6Parser4Node(((NrM2x4Nira8Analyzer11ModuleEntry*)Nr_self)->Nr_astRoots);
+    ((NrM2x4Nira8Analyzer11ModuleEntry*)Nr_self)->Nr_astRoots = Nry__rc_t3898;
     NrA6String Nry__rc_t3899 = ((NrA6String){ .heap = NULL });
+    NrrrA6String(((NrM2x4Nira8Analyzer11ModuleEntry*)Nr_self)->Nr_filePaths);
+    ((NrM2x4Nira8Analyzer11ModuleEntry*)Nr_self)->Nr_filePaths = Nry__rc_t3899;
+    NrAM2x4Nira6Parser4Node Nry__rc_t3900 = ((NrAM2x4Nira6Parser4Node){ .heap = NULL });
+    NrrrAM2x4Nira6Parser4Node(((NrM2x4Nira8Analyzer11ModuleEntry*)Nr_self)->Nr_ownAstRoots);
+    ((NrM2x4Nira8Analyzer11ModuleEntry*)Nr_self)->Nr_ownAstRoots = Nry__rc_t3900;
+    NrA6String Nry__rc_t3901 = ((NrA6String){ .heap = NULL });
+    NrrrA6String(((NrM2x4Nira8Analyzer11ModuleEntry*)Nr_self)->Nr_ownFilePaths);
+    ((NrM2x4Nira8Analyzer11ModuleEntry*)Nr_self)->Nr_ownFilePaths = Nry__rc_t3901;
+    NrAM2x4Nira6Parser4Node Nry__rc_t3902 = ((NrAM2x4Nira6Parser4Node){ .heap = NULL });
+    NrrrAM2x4Nira6Parser4Node(((NrM2x4Nira8Analyzer11ModuleEntry*)Nr_self)->Nr_extAstRoots);
+    ((NrM2x4Nira8Analyzer11ModuleEntry*)Nr_self)->Nr_extAstRoots = Nry__rc_t3902;
+    NrA6String Nry__rc_t3903 = ((NrA6String){ .heap = NULL });
     NrrrA6String(((NrM2x4Nira8Analyzer11ModuleEntry*)Nr_self)->Nr_extFilePaths);
-    ((NrM2x4Nira8Analyzer11ModuleEntry*)Nr_self)->Nr_extFilePaths = Nry__rc_t3899;
-    Nr_String Nry__rc_t3900 = Nrra6String(Nr_fullName);
+    ((NrM2x4Nira8Analyzer11ModuleEntry*)Nr_self)->Nr_extFilePaths = Nry__rc_t3903;
+    Nr_String Nry__rc_t3904 = Nrra6String(Nr_fullName);
     Nrrr6String(((NrM2x4Nira8Analyzer11ModuleEntry*)Nr_self)->Nr_fullName);
-    ((NrM2x4Nira8Analyzer11ModuleEntry*)Nr_self)->Nr_fullName = Nry__rc_t3900;
-    NrA6String Nry__rc_t3901 = NrraA6String(Nr_path);
+    ((NrM2x4Nira8Analyzer11ModuleEntry*)Nr_self)->Nr_fullName = Nry__rc_t3904;
+    NrA6String Nry__rc_t3905 = NrraA6String(Nr_path);
     NrrrA6String(((NrM2x4Nira8Analyzer11ModuleEntry*)Nr_self)->Nr_path);
-    ((NrM2x4Nira8Analyzer11ModuleEntry*)Nr_self)->Nr_path = Nry__rc_t3901;
-    NrM2x4Nira8Analyzer5Scope* Nry__rc_t3902 = ((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_scope));
+    ((NrM2x4Nira8Analyzer11ModuleEntry*)Nr_self)->Nr_path = Nry__rc_t3905;
+    NrM2x4Nira8Analyzer5Scope* Nry__rc_t3906 = ((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_scope));
     NrxRelease(((NrM2x4Nira8Analyzer11ModuleEntry*)Nr_self)->Nr_scope);
-    ((NrM2x4Nira8Analyzer11ModuleEntry*)Nr_self)->Nr_scope = Nry__rc_t3902;
+    ((NrM2x4Nira8Analyzer11ModuleEntry*)Nr_self)->Nr_scope = Nry__rc_t3906;
     NrxRelease(Nr_scope);
     NrrrA6String(Nr_path);
     Nrrr6String(Nr_fullName);
@@ -55034,19 +54469,19 @@ void NrcM2x4Nira8Analyzer10NarrowFact(NrM2x4Nira8Analyzer10NarrowFact* Nr_self, 
     Nr_type = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_type));
     Nr_lockVar = Nrra6String(Nr_lockVar);
     Nr_sourceBinOp = ((NrM2x4Nira6Parser5BinOp*)NrxRetain(Nr_sourceBinOp));
-    Nr_String Nry__rc_t3904 = Nrra6String(Nr_path);
+    Nr_String Nry__rc_t3908 = Nrra6String(Nr_path);
     Nrrr6String(((NrM2x4Nira8Analyzer10NarrowFact*)Nr_self)->Nr_path);
-    ((NrM2x4Nira8Analyzer10NarrowFact*)Nr_self)->Nr_path = Nry__rc_t3904;
-    NrM2x4Nira6Parser4Type* Nry__rc_t3905 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_type));
+    ((NrM2x4Nira8Analyzer10NarrowFact*)Nr_self)->Nr_path = Nry__rc_t3908;
+    NrM2x4Nira6Parser4Type* Nry__rc_t3909 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_type));
     NrxRelease(((NrM2x4Nira8Analyzer10NarrowFact*)Nr_self)->Nr_type);
-    ((NrM2x4Nira8Analyzer10NarrowFact*)Nr_self)->Nr_type = Nry__rc_t3905;
+    ((NrM2x4Nira8Analyzer10NarrowFact*)Nr_self)->Nr_type = Nry__rc_t3909;
     ((NrM2x4Nira8Analyzer10NarrowFact*)Nr_self)->Nr_isWeakRef = Nr_isWeakRef;
-    Nr_String Nry__rc_t3906 = Nrra6String(Nr_lockVar);
+    Nr_String Nry__rc_t3910 = Nrra6String(Nr_lockVar);
     Nrrr6String(((NrM2x4Nira8Analyzer10NarrowFact*)Nr_self)->Nr_lockVar);
-    ((NrM2x4Nira8Analyzer10NarrowFact*)Nr_self)->Nr_lockVar = Nry__rc_t3906;
-    NrM2x4Nira6Parser5BinOp* Nry__rc_t3907 = ((NrM2x4Nira6Parser5BinOp*)NrxRetain(Nr_sourceBinOp));
+    ((NrM2x4Nira8Analyzer10NarrowFact*)Nr_self)->Nr_lockVar = Nry__rc_t3910;
+    NrM2x4Nira6Parser5BinOp* Nry__rc_t3911 = ((NrM2x4Nira6Parser5BinOp*)NrxRetain(Nr_sourceBinOp));
     NrxRelease(((NrM2x4Nira8Analyzer10NarrowFact*)Nr_self)->Nr_sourceBinOp);
-    ((NrM2x4Nira8Analyzer10NarrowFact*)Nr_self)->Nr_sourceBinOp = Nry__rc_t3907;
+    ((NrM2x4Nira8Analyzer10NarrowFact*)Nr_self)->Nr_sourceBinOp = Nry__rc_t3911;
     NrxRelease(Nr_sourceBinOp);
     Nrrr6String(Nr_lockVar);
     NrxRelease(Nr_type);
@@ -55073,50 +54508,50 @@ NrM2x4Nira6Parser4Type* NrmM2x4Nira8Analyzer10TypeSystem_substituteType(NrM2x4Ni
     Nr_t = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_t));
     Nr_bindings = NrraH6StringM2x4Nira6Parser4Type(Nr_bindings);
     if (((Nr_t == NULL) || (NrH6StringM2x4Nira6Parser4Type_count(Nr_bindings) == 0LL))) {
-        NrM2x4Nira6Parser4Type* Nry__rc_t3935 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_t));
+        NrM2x4Nira6Parser4Type* Nry__rc_t3939 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_t));
         NrrrH6StringM2x4Nira6Parser4Type(Nr_bindings);
         NrxRelease(Nr_t);
-        return Nry__rc_t3935;
+        return Nry__rc_t3939;
     }
     if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser8UnitType))) {
         if (NrH6StringM2x4Nira6Parser4Type_has(Nr_bindings, ((NrM2x4Nira6Parser8UnitType*)((NrM2x4Nira6Parser8UnitType*)(Nr_t)))->Nr_symbol)) {
-            NrM2x4Nira6Parser4Type* Nry__rc_t3936 = ((NrM2x4Nira6Parser4Type*)NrxRetain(NrH6StringM2x4Nira6Parser4Type_get(Nr_bindings, ((NrM2x4Nira6Parser8UnitType*)((NrM2x4Nira6Parser8UnitType*)(Nr_t)))->Nr_symbol)));
+            NrM2x4Nira6Parser4Type* Nry__rc_t3940 = ((NrM2x4Nira6Parser4Type*)NrxRetain(NrH6StringM2x4Nira6Parser4Type_get(Nr_bindings, ((NrM2x4Nira6Parser8UnitType*)((NrM2x4Nira6Parser8UnitType*)(Nr_t)))->Nr_symbol)));
             NrrrH6StringM2x4Nira6Parser4Type(Nr_bindings);
             NrxRelease(Nr_t);
-            return Nry__rc_t3936;
+            return Nry__rc_t3940;
         }
-        NrM2x4Nira6Parser8UnitType* Nry__rc_t3937 = ((NrM2x4Nira6Parser8UnitType*)NrxRetain(((NrM2x4Nira6Parser8UnitType*)(Nr_t))));
+        NrM2x4Nira6Parser8UnitType* Nry__rc_t3941 = ((NrM2x4Nira6Parser8UnitType*)NrxRetain(((NrM2x4Nira6Parser8UnitType*)(Nr_t))));
         NrrrH6StringM2x4Nira6Parser4Type(Nr_bindings);
         NrxRelease(Nr_t);
-        return ((NrM2x4Nira6Parser4Type*)Nry__rc_t3937);
+        return ((NrM2x4Nira6Parser4Type*)Nry__rc_t3941);
     }
     if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser10MemberType))) {
         NrM2x4Nira6Parser4Type* Nr_nb = NrmM2x4Nira8Analyzer10TypeSystem_substituteType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser10MemberType*)((NrM2x4Nira6Parser10MemberType*)(Nr_t)))->Nr_baseType, Nr_bindings);
         if ((Nr_nb == NULL)) {
-            NrM2x4Nira6Parser10MemberType* Nry__rc_t3938 = ((NrM2x4Nira6Parser10MemberType*)NrxRetain(((NrM2x4Nira6Parser10MemberType*)(Nr_t))));
+            NrM2x4Nira6Parser10MemberType* Nry__rc_t3942 = ((NrM2x4Nira6Parser10MemberType*)NrxRetain(((NrM2x4Nira6Parser10MemberType*)(Nr_t))));
             NrxRelease(Nr_nb);
             NrrrH6StringM2x4Nira6Parser4Type(Nr_bindings);
             NrxRelease(Nr_t);
-            return ((NrM2x4Nira6Parser4Type*)Nry__rc_t3938);
+            return ((NrM2x4Nira6Parser4Type*)Nry__rc_t3942);
         }
-        NrM2x4Nira6Parser10MemberType* Nry__rc_t3939 = NrnM2x4Nira6Parser10MemberType(Nr_nb, ((NrM2x4Nira6Parser10MemberType*)((NrM2x4Nira6Parser10MemberType*)(Nr_t)))->Nr_member);
+        NrM2x4Nira6Parser10MemberType* Nry__rc_t3943 = NrnM2x4Nira6Parser10MemberType(Nr_nb, ((NrM2x4Nira6Parser10MemberType*)((NrM2x4Nira6Parser10MemberType*)(Nr_t)))->Nr_member);
         NrxRelease(Nr_nb);
         NrrrH6StringM2x4Nira6Parser4Type(Nr_bindings);
         NrxRelease(Nr_t);
-        return ((NrM2x4Nira6Parser4Type*)Nry__rc_t3939);
+        return ((NrM2x4Nira6Parser4Type*)Nry__rc_t3943);
     }
     if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser11GenericType))) {
         NrM2x4Nira6Parser4Type* Nr_nb = NrmM2x4Nira8Analyzer10TypeSystem_substituteType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_t)))->Nr_baseType, Nr_bindings);
         if ((Nr_nb == NULL)) {
-            NrM2x4Nira6Parser11GenericType* Nry__rc_t3940 = ((NrM2x4Nira6Parser11GenericType*)NrxRetain(((NrM2x4Nira6Parser11GenericType*)(Nr_t))));
+            NrM2x4Nira6Parser11GenericType* Nry__rc_t3944 = ((NrM2x4Nira6Parser11GenericType*)NrxRetain(((NrM2x4Nira6Parser11GenericType*)(Nr_t))));
             NrxRelease(Nr_nb);
             NrrrH6StringM2x4Nira6Parser4Type(Nr_bindings);
             NrxRelease(Nr_t);
-            return ((NrM2x4Nira6Parser4Type*)Nry__rc_t3940);
+            return ((NrM2x4Nira6Parser4Type*)Nry__rc_t3944);
         }
         NrAM2x4Nira6Parser4Type Nr_args = ((NrAM2x4Nira6Parser4Type){ .heap = NULL });
-        NrAM2x4Nira6Parser4Type Nry__rc_t3941 = NrraAM2x4Nira6Parser4Type(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_t)))->Nr_args);
-        NrAM2x4Nira6Parser4Type NryTmp903 = Nry__rc_t3941;
+        NrAM2x4Nira6Parser4Type Nry__rc_t3945 = NrraAM2x4Nira6Parser4Type(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_t)))->Nr_args);
+        NrAM2x4Nira6Parser4Type NryTmp903 = Nry__rc_t3945;
         Nr_Int NryTmp904 = NrAM2x4Nira6Parser4Type_count(NryTmp903);
         for (Nr_Int NryTmp905 = 0; NryTmp905 < NryTmp904; NryTmp905++) {
             NrM2x4Nira6Parser4Type* Nr_a = ((NrM2x4Nira6Parser4Type*)NrxRetain(NryTmp903.heap->items[NryTmp905]));
@@ -55129,149 +54564,149 @@ NrM2x4Nira6Parser4Type* NrmM2x4Nira8Analyzer10TypeSystem_substituteType(NrM2x4Ni
             NrxRelease(Nr_sa);
             NrxRelease(Nr_a);
         }
-        NrrrAM2x4Nira6Parser4Type(Nry__rc_t3941);
-        NrM2x4Nira6Parser11GenericType* Nry__rc_t3942 = NrnM2x4Nira6Parser11GenericType(Nr_nb, Nr_args);
+        NrrrAM2x4Nira6Parser4Type(Nry__rc_t3945);
+        NrM2x4Nira6Parser11GenericType* Nry__rc_t3946 = NrnM2x4Nira6Parser11GenericType(Nr_nb, Nr_args);
         NrrrAM2x4Nira6Parser4Type(Nr_args);
         NrxRelease(Nr_nb);
         NrrrH6StringM2x4Nira6Parser4Type(Nr_bindings);
         NrxRelease(Nr_t);
-        return ((NrM2x4Nira6Parser4Type*)Nry__rc_t3942);
+        return ((NrM2x4Nira6Parser4Type*)Nry__rc_t3946);
     }
     if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser12OptionalType))) {
         NrM2x4Nira6Parser4Type* Nr_ni = NrmM2x4Nira8Analyzer10TypeSystem_substituteType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser12OptionalType*)((NrM2x4Nira6Parser12OptionalType*)(Nr_t)))->Nr_inner, Nr_bindings);
         if ((Nr_ni == NULL)) {
-            NrM2x4Nira6Parser12OptionalType* Nry__rc_t3943 = ((NrM2x4Nira6Parser12OptionalType*)NrxRetain(((NrM2x4Nira6Parser12OptionalType*)(Nr_t))));
+            NrM2x4Nira6Parser12OptionalType* Nry__rc_t3947 = ((NrM2x4Nira6Parser12OptionalType*)NrxRetain(((NrM2x4Nira6Parser12OptionalType*)(Nr_t))));
             NrxRelease(Nr_ni);
             NrrrH6StringM2x4Nira6Parser4Type(Nr_bindings);
             NrxRelease(Nr_t);
-            return ((NrM2x4Nira6Parser4Type*)Nry__rc_t3943);
+            return ((NrM2x4Nira6Parser4Type*)Nry__rc_t3947);
         }
-        NrM2x4Nira6Parser12OptionalType* Nry__rc_t3944 = NrnM2x4Nira6Parser12OptionalType(Nr_ni);
+        NrM2x4Nira6Parser12OptionalType* Nry__rc_t3948 = NrnM2x4Nira6Parser12OptionalType(Nr_ni);
         NrxRelease(Nr_ni);
         NrrrH6StringM2x4Nira6Parser4Type(Nr_bindings);
         NrxRelease(Nr_t);
-        return ((NrM2x4Nira6Parser4Type*)Nry__rc_t3944);
+        return ((NrM2x4Nira6Parser4Type*)Nry__rc_t3948);
     }
     if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser9ErrorType))) {
         NrM2x4Nira6Parser4Type* Nr_ni = ((((NrM2x4Nira6Parser9ErrorType*)((NrM2x4Nira6Parser9ErrorType*)(Nr_t)))->Nr_inner != NULL) ? ((NrM2x4Nira6Parser4Type*)(NrmM2x4Nira8Analyzer10TypeSystem_substituteType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser9ErrorType*)((NrM2x4Nira6Parser9ErrorType*)(Nr_t)))->Nr_inner, Nr_bindings))) : ((NrM2x4Nira6Parser4Type*)(NULL)));
-        NrM2x4Nira6Parser9ErrorType* Nry__rc_t3945 = NrnM2x4Nira6Parser9ErrorType(Nr_ni);
+        NrM2x4Nira6Parser9ErrorType* Nry__rc_t3949 = NrnM2x4Nira6Parser9ErrorType(Nr_ni);
         NrxRelease(Nr_ni);
         NrrrH6StringM2x4Nira6Parser4Type(Nr_bindings);
         NrxRelease(Nr_t);
-        return ((NrM2x4Nira6Parser4Type*)Nry__rc_t3945);
+        return ((NrM2x4Nira6Parser4Type*)Nry__rc_t3949);
     }
     if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser9ArrayType))) {
         NrM2x4Nira6Parser4Type* Nr_ne = NrmM2x4Nira8Analyzer10TypeSystem_substituteType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser9ArrayType*)((NrM2x4Nira6Parser9ArrayType*)(Nr_t)))->Nr_element, Nr_bindings);
         if ((Nr_ne == NULL)) {
-            NrM2x4Nira6Parser9ArrayType* Nry__rc_t3946 = ((NrM2x4Nira6Parser9ArrayType*)NrxRetain(((NrM2x4Nira6Parser9ArrayType*)(Nr_t))));
+            NrM2x4Nira6Parser9ArrayType* Nry__rc_t3950 = ((NrM2x4Nira6Parser9ArrayType*)NrxRetain(((NrM2x4Nira6Parser9ArrayType*)(Nr_t))));
             NrxRelease(Nr_ne);
             NrrrH6StringM2x4Nira6Parser4Type(Nr_bindings);
             NrxRelease(Nr_t);
-            return ((NrM2x4Nira6Parser4Type*)Nry__rc_t3946);
+            return ((NrM2x4Nira6Parser4Type*)Nry__rc_t3950);
         }
-        NrM2x4Nira6Parser9ArrayType* Nry__rc_t3947 = NrnM2x4Nira6Parser9ArrayType(Nr_ne);
+        NrM2x4Nira6Parser9ArrayType* Nry__rc_t3951 = NrnM2x4Nira6Parser9ArrayType(Nr_ne);
         NrxRelease(Nr_ne);
         NrrrH6StringM2x4Nira6Parser4Type(Nr_bindings);
         NrxRelease(Nr_t);
-        return ((NrM2x4Nira6Parser4Type*)Nry__rc_t3947);
+        return ((NrM2x4Nira6Parser4Type*)Nry__rc_t3951);
     }
     if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser13HashTableType))) {
         NrM2x4Nira6Parser4Type* Nr_nk = NrmM2x4Nira8Analyzer10TypeSystem_substituteType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser13HashTableType*)((NrM2x4Nira6Parser13HashTableType*)(Nr_t)))->Nr_key, Nr_bindings);
         NrM2x4Nira6Parser4Type* Nr_nv = NrmM2x4Nira8Analyzer10TypeSystem_substituteType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser13HashTableType*)((NrM2x4Nira6Parser13HashTableType*)(Nr_t)))->Nr_value, Nr_bindings);
-        NrM2x4Nira6Parser4Type* Nry__rc_t3948 = ((Nr_nk != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_nk)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser13HashTableType*)((NrM2x4Nira6Parser13HashTableType*)(Nr_t)))->Nr_key)))));
-        NrM2x4Nira6Parser4Type* Nry__rc_t3949 = ((Nr_nv != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_nv)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser13HashTableType*)((NrM2x4Nira6Parser13HashTableType*)(Nr_t)))->Nr_value)))));
-        NrM2x4Nira6Parser13HashTableType* Nry__rc_t3950 = NrnM2x4Nira6Parser13HashTableType(Nry__rc_t3948, Nry__rc_t3949);
-        NrxRelease(Nry__rc_t3949);
-        NrxRelease(Nry__rc_t3948);
+        NrM2x4Nira6Parser4Type* Nry__rc_t3952 = ((Nr_nk != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_nk)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser13HashTableType*)((NrM2x4Nira6Parser13HashTableType*)(Nr_t)))->Nr_key)))));
+        NrM2x4Nira6Parser4Type* Nry__rc_t3953 = ((Nr_nv != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_nv)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser13HashTableType*)((NrM2x4Nira6Parser13HashTableType*)(Nr_t)))->Nr_value)))));
+        NrM2x4Nira6Parser13HashTableType* Nry__rc_t3954 = NrnM2x4Nira6Parser13HashTableType(Nry__rc_t3952, Nry__rc_t3953);
+        NrxRelease(Nry__rc_t3953);
+        NrxRelease(Nry__rc_t3952);
         NrxRelease(Nr_nv);
         NrxRelease(Nr_nk);
         NrrrH6StringM2x4Nira6Parser4Type(Nr_bindings);
         NrxRelease(Nr_t);
-        return ((NrM2x4Nira6Parser4Type*)Nry__rc_t3950);
+        return ((NrM2x4Nira6Parser4Type*)Nry__rc_t3954);
     }
     if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser9ParenType))) {
         NrM2x4Nira6Parser4Type* Nr_ni = NrmM2x4Nira8Analyzer10TypeSystem_substituteType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser9ParenType*)((NrM2x4Nira6Parser9ParenType*)(Nr_t)))->Nr_inner, Nr_bindings);
-        NrM2x4Nira6Parser4Type* Nry__rc_t3951 = ((Nr_ni != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_ni)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser9ParenType*)((NrM2x4Nira6Parser9ParenType*)(Nr_t)))->Nr_inner)))));
-        NrM2x4Nira6Parser9ParenType* Nry__rc_t3952 = NrnM2x4Nira6Parser9ParenType(Nry__rc_t3951);
-        NrxRelease(Nry__rc_t3951);
+        NrM2x4Nira6Parser4Type* Nry__rc_t3955 = ((Nr_ni != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_ni)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser9ParenType*)((NrM2x4Nira6Parser9ParenType*)(Nr_t)))->Nr_inner)))));
+        NrM2x4Nira6Parser9ParenType* Nry__rc_t3956 = NrnM2x4Nira6Parser9ParenType(Nry__rc_t3955);
+        NrxRelease(Nry__rc_t3955);
         NrxRelease(Nr_ni);
-        NrrrH6StringM2x4Nira6Parser4Type(Nr_bindings);
-        NrxRelease(Nr_t);
-        return ((NrM2x4Nira6Parser4Type*)Nry__rc_t3952);
-    }
-    if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser9TupleType))) {
-        NrAM2x4Nira6Parser16TupleTypeElement Nr_els = ((NrAM2x4Nira6Parser16TupleTypeElement){ .heap = NULL });
-        NrAM2x4Nira6Parser16TupleTypeElement Nry__rc_t3953 = NrraAM2x4Nira6Parser16TupleTypeElement(((NrM2x4Nira6Parser9TupleType*)((NrM2x4Nira6Parser9TupleType*)(Nr_t)))->Nr_elements);
-        NrAM2x4Nira6Parser16TupleTypeElement NryTmp906 = Nry__rc_t3953;
-        Nr_Int NryTmp907 = NrAM2x4Nira6Parser16TupleTypeElement_count(NryTmp906);
-        for (Nr_Int NryTmp908 = 0; NryTmp908 < NryTmp907; NryTmp908++) {
-            NrM2x4Nira6Parser16TupleTypeElement* Nr_el = ((NrM2x4Nira6Parser16TupleTypeElement*)NrxRetain(NryTmp906.heap->items[NryTmp908]));
-            NrM2x4Nira6Parser4Type* Nr_nt = NrmM2x4Nira8Analyzer10TypeSystem_substituteType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser16TupleTypeElement*)Nr_el)->Nr_elemType, Nr_bindings);
-            NrM2x4Nira6Parser4Type* Nry__rc_t3954 = ((Nr_nt != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_nt)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser16TupleTypeElement*)Nr_el)->Nr_elemType)))));
-            NrM2x4Nira6Parser16TupleTypeElement* Nry__rc_t3955 = NrnM2x4Nira6Parser16TupleTypeElement(((NrM2x4Nira6Parser16TupleTypeElement*)Nr_el)->Nr_name, Nry__rc_t3954, ((NrM2x4Nira6Parser16TupleTypeElement*)Nr_el)->Nr_defaultValue);
-            NrAM2x4Nira6Parser16TupleTypeElement_append(NrAM2x4Nira6Parser16TupleTypeElement_uniq(&(Nr_els)), Nry__rc_t3955);
-            NrxRelease(Nry__rc_t3955);
-            NrxRelease(Nry__rc_t3954);
-            NrxRelease(Nr_nt);
-            NrxRelease(Nr_el);
-        }
-        NrrrAM2x4Nira6Parser16TupleTypeElement(Nry__rc_t3953);
-        NrM2x4Nira6Parser9TupleType* Nry__rc_t3956 = NrnM2x4Nira6Parser9TupleType(Nr_els);
-        NrrrAM2x4Nira6Parser16TupleTypeElement(Nr_els);
         NrrrH6StringM2x4Nira6Parser4Type(Nr_bindings);
         NrxRelease(Nr_t);
         return ((NrM2x4Nira6Parser4Type*)Nry__rc_t3956);
     }
-    if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser11ClosureType))) {
-        NrAM2x4Nira6Parser4Type Nr_ps = ((NrAM2x4Nira6Parser4Type){ .heap = NULL });
-        NrAM2x4Nira6Parser4Type Nry__rc_t3957 = NrraAM2x4Nira6Parser4Type(((NrM2x4Nira6Parser11ClosureType*)((NrM2x4Nira6Parser11ClosureType*)(Nr_t)))->Nr_params);
-        NrAM2x4Nira6Parser4Type NryTmp909 = Nry__rc_t3957;
-        Nr_Int NryTmp910 = NrAM2x4Nira6Parser4Type_count(NryTmp909);
-        for (Nr_Int NryTmp911 = 0; NryTmp911 < NryTmp910; NryTmp911++) {
-            NrM2x4Nira6Parser4Type* Nr_p = ((NrM2x4Nira6Parser4Type*)NrxRetain(NryTmp909.heap->items[NryTmp911]));
-            NrM2x4Nira6Parser4Type* Nr_sp = NrmM2x4Nira8Analyzer10TypeSystem_substituteType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_p, Nr_bindings);
-            NrM2x4Nira6Parser4Type* Nry__rc_t3958 = ((Nr_sp != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_sp)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_p)))));
-            NrAM2x4Nira6Parser4Type_append(NrAM2x4Nira6Parser4Type_uniq(&(Nr_ps)), Nry__rc_t3958);
+    if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser9TupleType))) {
+        NrAM2x4Nira6Parser16TupleTypeElement Nr_els = ((NrAM2x4Nira6Parser16TupleTypeElement){ .heap = NULL });
+        NrAM2x4Nira6Parser16TupleTypeElement Nry__rc_t3957 = NrraAM2x4Nira6Parser16TupleTypeElement(((NrM2x4Nira6Parser9TupleType*)((NrM2x4Nira6Parser9TupleType*)(Nr_t)))->Nr_elements);
+        NrAM2x4Nira6Parser16TupleTypeElement NryTmp906 = Nry__rc_t3957;
+        Nr_Int NryTmp907 = NrAM2x4Nira6Parser16TupleTypeElement_count(NryTmp906);
+        for (Nr_Int NryTmp908 = 0; NryTmp908 < NryTmp907; NryTmp908++) {
+            NrM2x4Nira6Parser16TupleTypeElement* Nr_el = ((NrM2x4Nira6Parser16TupleTypeElement*)NrxRetain(NryTmp906.heap->items[NryTmp908]));
+            NrM2x4Nira6Parser4Type* Nr_nt = NrmM2x4Nira8Analyzer10TypeSystem_substituteType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser16TupleTypeElement*)Nr_el)->Nr_elemType, Nr_bindings);
+            NrM2x4Nira6Parser4Type* Nry__rc_t3958 = ((Nr_nt != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_nt)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser16TupleTypeElement*)Nr_el)->Nr_elemType)))));
+            NrM2x4Nira6Parser16TupleTypeElement* Nry__rc_t3959 = NrnM2x4Nira6Parser16TupleTypeElement(((NrM2x4Nira6Parser16TupleTypeElement*)Nr_el)->Nr_name, Nry__rc_t3958, ((NrM2x4Nira6Parser16TupleTypeElement*)Nr_el)->Nr_defaultValue);
+            NrAM2x4Nira6Parser16TupleTypeElement_append(NrAM2x4Nira6Parser16TupleTypeElement_uniq(&(Nr_els)), Nry__rc_t3959);
+            NrxRelease(Nry__rc_t3959);
             NrxRelease(Nry__rc_t3958);
-            NrxRelease(Nr_sp);
-            NrxRelease(Nr_p);
+            NrxRelease(Nr_nt);
+            NrxRelease(Nr_el);
         }
-        NrrrAM2x4Nira6Parser4Type(Nry__rc_t3957);
-        NrM2x4Nira6Parser4Type* Nr_nr = NrmM2x4Nira8Analyzer10TypeSystem_substituteType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser11ClosureType*)((NrM2x4Nira6Parser11ClosureType*)(Nr_t)))->Nr_returnType, Nr_bindings);
-        NrM2x4Nira6Parser4Type* Nry__rc_t3959 = ((Nr_nr != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_nr)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser11ClosureType*)((NrM2x4Nira6Parser11ClosureType*)(Nr_t)))->Nr_returnType)))));
-        NrM2x4Nira6Parser11ClosureType* Nry__rc_t3960 = NrnM2x4Nira6Parser11ClosureType(Nr_ps, Nry__rc_t3959);
-        NrxRelease(Nry__rc_t3959);
-        NrxRelease(Nr_nr);
-        NrrrAM2x4Nira6Parser4Type(Nr_ps);
+        NrrrAM2x4Nira6Parser16TupleTypeElement(Nry__rc_t3957);
+        NrM2x4Nira6Parser9TupleType* Nry__rc_t3960 = NrnM2x4Nira6Parser9TupleType(Nr_els);
+        NrrrAM2x4Nira6Parser16TupleTypeElement(Nr_els);
         NrrrH6StringM2x4Nira6Parser4Type(Nr_bindings);
         NrxRelease(Nr_t);
         return ((NrM2x4Nira6Parser4Type*)Nry__rc_t3960);
     }
+    if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser11ClosureType))) {
+        NrAM2x4Nira6Parser4Type Nr_ps = ((NrAM2x4Nira6Parser4Type){ .heap = NULL });
+        NrAM2x4Nira6Parser4Type Nry__rc_t3961 = NrraAM2x4Nira6Parser4Type(((NrM2x4Nira6Parser11ClosureType*)((NrM2x4Nira6Parser11ClosureType*)(Nr_t)))->Nr_params);
+        NrAM2x4Nira6Parser4Type NryTmp909 = Nry__rc_t3961;
+        Nr_Int NryTmp910 = NrAM2x4Nira6Parser4Type_count(NryTmp909);
+        for (Nr_Int NryTmp911 = 0; NryTmp911 < NryTmp910; NryTmp911++) {
+            NrM2x4Nira6Parser4Type* Nr_p = ((NrM2x4Nira6Parser4Type*)NrxRetain(NryTmp909.heap->items[NryTmp911]));
+            NrM2x4Nira6Parser4Type* Nr_sp = NrmM2x4Nira8Analyzer10TypeSystem_substituteType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_p, Nr_bindings);
+            NrM2x4Nira6Parser4Type* Nry__rc_t3962 = ((Nr_sp != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_sp)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_p)))));
+            NrAM2x4Nira6Parser4Type_append(NrAM2x4Nira6Parser4Type_uniq(&(Nr_ps)), Nry__rc_t3962);
+            NrxRelease(Nry__rc_t3962);
+            NrxRelease(Nr_sp);
+            NrxRelease(Nr_p);
+        }
+        NrrrAM2x4Nira6Parser4Type(Nry__rc_t3961);
+        NrM2x4Nira6Parser4Type* Nr_nr = NrmM2x4Nira8Analyzer10TypeSystem_substituteType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser11ClosureType*)((NrM2x4Nira6Parser11ClosureType*)(Nr_t)))->Nr_returnType, Nr_bindings);
+        NrM2x4Nira6Parser4Type* Nry__rc_t3963 = ((Nr_nr != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_nr)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser11ClosureType*)((NrM2x4Nira6Parser11ClosureType*)(Nr_t)))->Nr_returnType)))));
+        NrM2x4Nira6Parser11ClosureType* Nry__rc_t3964 = NrnM2x4Nira6Parser11ClosureType(Nr_ps, Nry__rc_t3963);
+        NrxRelease(Nry__rc_t3963);
+        NrxRelease(Nr_nr);
+        NrrrAM2x4Nira6Parser4Type(Nr_ps);
+        NrrrH6StringM2x4Nira6Parser4Type(Nr_bindings);
+        NrxRelease(Nr_t);
+        return ((NrM2x4Nira6Parser4Type*)Nry__rc_t3964);
+    }
     if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser9UnionType))) {
         NrAM2x4Nira6Parser4Type Nr_ms = ((NrAM2x4Nira6Parser4Type){ .heap = NULL });
-        NrAM2x4Nira6Parser4Type Nry__rc_t3961 = NrraAM2x4Nira6Parser4Type(((NrM2x4Nira6Parser9UnionType*)((NrM2x4Nira6Parser9UnionType*)(Nr_t)))->Nr_members);
-        NrAM2x4Nira6Parser4Type NryTmp912 = Nry__rc_t3961;
+        NrAM2x4Nira6Parser4Type Nry__rc_t3965 = NrraAM2x4Nira6Parser4Type(((NrM2x4Nira6Parser9UnionType*)((NrM2x4Nira6Parser9UnionType*)(Nr_t)))->Nr_members);
+        NrAM2x4Nira6Parser4Type NryTmp912 = Nry__rc_t3965;
         Nr_Int NryTmp913 = NrAM2x4Nira6Parser4Type_count(NryTmp912);
         for (Nr_Int NryTmp914 = 0; NryTmp914 < NryTmp913; NryTmp914++) {
             NrM2x4Nira6Parser4Type* Nr_m = ((NrM2x4Nira6Parser4Type*)NrxRetain(NryTmp912.heap->items[NryTmp914]));
             NrM2x4Nira6Parser4Type* Nr_sm = NrmM2x4Nira8Analyzer10TypeSystem_substituteType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_m, Nr_bindings);
-            NrM2x4Nira6Parser4Type* Nry__rc_t3962 = ((Nr_sm != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_sm)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_m)))));
-            NrAM2x4Nira6Parser4Type_append(NrAM2x4Nira6Parser4Type_uniq(&(Nr_ms)), Nry__rc_t3962);
-            NrxRelease(Nry__rc_t3962);
+            NrM2x4Nira6Parser4Type* Nry__rc_t3966 = ((Nr_sm != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_sm)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_m)))));
+            NrAM2x4Nira6Parser4Type_append(NrAM2x4Nira6Parser4Type_uniq(&(Nr_ms)), Nry__rc_t3966);
+            NrxRelease(Nry__rc_t3966);
             NrxRelease(Nr_sm);
             NrxRelease(Nr_m);
         }
-        NrrrAM2x4Nira6Parser4Type(Nry__rc_t3961);
-        NrM2x4Nira6Parser9UnionType* Nry__rc_t3963 = NrnM2x4Nira6Parser9UnionType(Nr_ms);
+        NrrrAM2x4Nira6Parser4Type(Nry__rc_t3965);
+        NrM2x4Nira6Parser9UnionType* Nry__rc_t3967 = NrnM2x4Nira6Parser9UnionType(Nr_ms);
         NrrrAM2x4Nira6Parser4Type(Nr_ms);
         NrrrH6StringM2x4Nira6Parser4Type(Nr_bindings);
         NrxRelease(Nr_t);
-        return ((NrM2x4Nira6Parser4Type*)Nry__rc_t3963);
+        return ((NrM2x4Nira6Parser4Type*)Nry__rc_t3967);
     }
-    NrM2x4Nira6Parser4Type* Nry__rc_t3964 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_t));
+    NrM2x4Nira6Parser4Type* Nry__rc_t3968 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_t));
     NrrrH6StringM2x4Nira6Parser4Type(Nr_bindings);
     NrxRelease(Nr_t);
-    return Nry__rc_t3964;
+    return Nry__rc_t3968;
 }
 
 Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_containsGenericParam(NrM2x4Nira8Analyzer10TypeSystem* Nr_self, NrM2x4Nira8Analyzer5Scope* Nr_scope, NrM2x4Nira6Parser4Type* Nr_t) {
@@ -55284,17 +54719,17 @@ Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_containsGenericParam(NrM2x4Nira8Analyze
     }
     if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser8UnitType))) {
         NrM2x4Nira8Analyzer10SymbolInfo* Nr_sym = NrmM2x4Nira8Analyzer15AnalyzerContext_lookupSymbol((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self)->Nr_ctx, Nr_scope, ((NrM2x4Nira6Parser8UnitType*)((NrM2x4Nira6Parser8UnitType*)(Nr_t)))->Nr_symbol);
-        Nr_Bool Nry__rc_t3965 = ((Nr_sym != NULL) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_kind == NrM2x4Nira8Analyzer10SymbolKind_genericParam));
+        Nr_Bool Nry__rc_t3969 = ((Nr_sym != NULL) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_kind == NrM2x4Nira8Analyzer10SymbolKind_genericParam));
         NrxRelease(Nr_sym);
         NrxRelease(Nr_t);
         NrxRelease(Nr_scope);
-        return Nry__rc_t3965;
+        return Nry__rc_t3969;
     }
     if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser10MemberType))) {
-        Nr_Bool Nry__rc_t3966 = NrmM2x4Nira8Analyzer10TypeSystem_containsGenericParam((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser10MemberType*)((NrM2x4Nira6Parser10MemberType*)(Nr_t)))->Nr_baseType);
+        Nr_Bool Nry__rc_t3970 = NrmM2x4Nira8Analyzer10TypeSystem_containsGenericParam((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser10MemberType*)((NrM2x4Nira6Parser10MemberType*)(Nr_t)))->Nr_baseType);
         NrxRelease(Nr_t);
         NrxRelease(Nr_scope);
-        return Nry__rc_t3966;
+        return Nry__rc_t3970;
     }
     if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser11GenericType))) {
         if (NrmM2x4Nira8Analyzer10TypeSystem_containsGenericParam((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_t)))->Nr_baseType)) {
@@ -55302,112 +54737,112 @@ Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_containsGenericParam(NrM2x4Nira8Analyze
             NrxRelease(Nr_scope);
             return 1;
         }
-        NrAM2x4Nira6Parser4Type Nry__rc_t3967 = NrraAM2x4Nira6Parser4Type(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_t)))->Nr_args);
-        NrAM2x4Nira6Parser4Type NryTmp915 = Nry__rc_t3967;
+        NrAM2x4Nira6Parser4Type Nry__rc_t3971 = NrraAM2x4Nira6Parser4Type(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_t)))->Nr_args);
+        NrAM2x4Nira6Parser4Type NryTmp915 = Nry__rc_t3971;
         Nr_Int NryTmp916 = NrAM2x4Nira6Parser4Type_count(NryTmp915);
         for (Nr_Int NryTmp917 = 0; NryTmp917 < NryTmp916; NryTmp917++) {
             NrM2x4Nira6Parser4Type* Nr_a = ((NrM2x4Nira6Parser4Type*)NrxRetain(NryTmp915.heap->items[NryTmp917]));
             if (NrmM2x4Nira8Analyzer10TypeSystem_containsGenericParam((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_scope, Nr_a)) {
                 NrxRelease(Nr_a);
-                NrrrAM2x4Nira6Parser4Type(Nry__rc_t3967);
+                NrrrAM2x4Nira6Parser4Type(Nry__rc_t3971);
                 NrxRelease(Nr_t);
                 NrxRelease(Nr_scope);
                 return 1;
             }
             NrxRelease(Nr_a);
         }
-        NrrrAM2x4Nira6Parser4Type(Nry__rc_t3967);
+        NrrrAM2x4Nira6Parser4Type(Nry__rc_t3971);
         NrxRelease(Nr_t);
         NrxRelease(Nr_scope);
         return 0;
     }
     if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser12OptionalType))) {
-        Nr_Bool Nry__rc_t3968 = NrmM2x4Nira8Analyzer10TypeSystem_containsGenericParam((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser12OptionalType*)((NrM2x4Nira6Parser12OptionalType*)(Nr_t)))->Nr_inner);
-        NrxRelease(Nr_t);
-        NrxRelease(Nr_scope);
-        return Nry__rc_t3968;
-    }
-    if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser9ErrorType))) {
-        Nr_Bool Nry__rc_t3969 = NrmM2x4Nira8Analyzer10TypeSystem_containsGenericParam((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser9ErrorType*)((NrM2x4Nira6Parser9ErrorType*)(Nr_t)))->Nr_inner);
-        NrxRelease(Nr_t);
-        NrxRelease(Nr_scope);
-        return Nry__rc_t3969;
-    }
-    if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser9ArrayType))) {
-        Nr_Bool Nry__rc_t3970 = NrmM2x4Nira8Analyzer10TypeSystem_containsGenericParam((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser9ArrayType*)((NrM2x4Nira6Parser9ArrayType*)(Nr_t)))->Nr_element);
-        NrxRelease(Nr_t);
-        NrxRelease(Nr_scope);
-        return Nry__rc_t3970;
-    }
-    if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser13HashTableType))) {
-        Nr_Bool Nry__rc_t3971 = (NrmM2x4Nira8Analyzer10TypeSystem_containsGenericParam((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser13HashTableType*)((NrM2x4Nira6Parser13HashTableType*)(Nr_t)))->Nr_key) || NrmM2x4Nira8Analyzer10TypeSystem_containsGenericParam((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser13HashTableType*)((NrM2x4Nira6Parser13HashTableType*)(Nr_t)))->Nr_value));
-        NrxRelease(Nr_t);
-        NrxRelease(Nr_scope);
-        return Nry__rc_t3971;
-    }
-    if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser9ParenType))) {
-        Nr_Bool Nry__rc_t3972 = NrmM2x4Nira8Analyzer10TypeSystem_containsGenericParam((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser9ParenType*)((NrM2x4Nira6Parser9ParenType*)(Nr_t)))->Nr_inner);
+        Nr_Bool Nry__rc_t3972 = NrmM2x4Nira8Analyzer10TypeSystem_containsGenericParam((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser12OptionalType*)((NrM2x4Nira6Parser12OptionalType*)(Nr_t)))->Nr_inner);
         NrxRelease(Nr_t);
         NrxRelease(Nr_scope);
         return Nry__rc_t3972;
     }
+    if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser9ErrorType))) {
+        Nr_Bool Nry__rc_t3973 = NrmM2x4Nira8Analyzer10TypeSystem_containsGenericParam((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser9ErrorType*)((NrM2x4Nira6Parser9ErrorType*)(Nr_t)))->Nr_inner);
+        NrxRelease(Nr_t);
+        NrxRelease(Nr_scope);
+        return Nry__rc_t3973;
+    }
+    if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser9ArrayType))) {
+        Nr_Bool Nry__rc_t3974 = NrmM2x4Nira8Analyzer10TypeSystem_containsGenericParam((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser9ArrayType*)((NrM2x4Nira6Parser9ArrayType*)(Nr_t)))->Nr_element);
+        NrxRelease(Nr_t);
+        NrxRelease(Nr_scope);
+        return Nry__rc_t3974;
+    }
+    if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser13HashTableType))) {
+        Nr_Bool Nry__rc_t3975 = (NrmM2x4Nira8Analyzer10TypeSystem_containsGenericParam((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser13HashTableType*)((NrM2x4Nira6Parser13HashTableType*)(Nr_t)))->Nr_key) || NrmM2x4Nira8Analyzer10TypeSystem_containsGenericParam((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser13HashTableType*)((NrM2x4Nira6Parser13HashTableType*)(Nr_t)))->Nr_value));
+        NrxRelease(Nr_t);
+        NrxRelease(Nr_scope);
+        return Nry__rc_t3975;
+    }
+    if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser9ParenType))) {
+        Nr_Bool Nry__rc_t3976 = NrmM2x4Nira8Analyzer10TypeSystem_containsGenericParam((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser9ParenType*)((NrM2x4Nira6Parser9ParenType*)(Nr_t)))->Nr_inner);
+        NrxRelease(Nr_t);
+        NrxRelease(Nr_scope);
+        return Nry__rc_t3976;
+    }
     if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser9TupleType))) {
-        NrAM2x4Nira6Parser16TupleTypeElement Nry__rc_t3973 = NrraAM2x4Nira6Parser16TupleTypeElement(((NrM2x4Nira6Parser9TupleType*)((NrM2x4Nira6Parser9TupleType*)(Nr_t)))->Nr_elements);
-        NrAM2x4Nira6Parser16TupleTypeElement NryTmp918 = Nry__rc_t3973;
+        NrAM2x4Nira6Parser16TupleTypeElement Nry__rc_t3977 = NrraAM2x4Nira6Parser16TupleTypeElement(((NrM2x4Nira6Parser9TupleType*)((NrM2x4Nira6Parser9TupleType*)(Nr_t)))->Nr_elements);
+        NrAM2x4Nira6Parser16TupleTypeElement NryTmp918 = Nry__rc_t3977;
         Nr_Int NryTmp919 = NrAM2x4Nira6Parser16TupleTypeElement_count(NryTmp918);
         for (Nr_Int NryTmp920 = 0; NryTmp920 < NryTmp919; NryTmp920++) {
             NrM2x4Nira6Parser16TupleTypeElement* Nr_el = ((NrM2x4Nira6Parser16TupleTypeElement*)NrxRetain(NryTmp918.heap->items[NryTmp920]));
             if (NrmM2x4Nira8Analyzer10TypeSystem_containsGenericParam((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser16TupleTypeElement*)Nr_el)->Nr_elemType)) {
                 NrxRelease(Nr_el);
-                NrrrAM2x4Nira6Parser16TupleTypeElement(Nry__rc_t3973);
+                NrrrAM2x4Nira6Parser16TupleTypeElement(Nry__rc_t3977);
                 NrxRelease(Nr_t);
                 NrxRelease(Nr_scope);
                 return 1;
             }
             NrxRelease(Nr_el);
         }
-        NrrrAM2x4Nira6Parser16TupleTypeElement(Nry__rc_t3973);
+        NrrrAM2x4Nira6Parser16TupleTypeElement(Nry__rc_t3977);
         NrxRelease(Nr_t);
         NrxRelease(Nr_scope);
         return 0;
     }
     if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser11ClosureType))) {
-        NrAM2x4Nira6Parser4Type Nry__rc_t3974 = NrraAM2x4Nira6Parser4Type(((NrM2x4Nira6Parser11ClosureType*)((NrM2x4Nira6Parser11ClosureType*)(Nr_t)))->Nr_params);
-        NrAM2x4Nira6Parser4Type NryTmp921 = Nry__rc_t3974;
+        NrAM2x4Nira6Parser4Type Nry__rc_t3978 = NrraAM2x4Nira6Parser4Type(((NrM2x4Nira6Parser11ClosureType*)((NrM2x4Nira6Parser11ClosureType*)(Nr_t)))->Nr_params);
+        NrAM2x4Nira6Parser4Type NryTmp921 = Nry__rc_t3978;
         Nr_Int NryTmp922 = NrAM2x4Nira6Parser4Type_count(NryTmp921);
         for (Nr_Int NryTmp923 = 0; NryTmp923 < NryTmp922; NryTmp923++) {
             NrM2x4Nira6Parser4Type* Nr_p = ((NrM2x4Nira6Parser4Type*)NrxRetain(NryTmp921.heap->items[NryTmp923]));
             if (NrmM2x4Nira8Analyzer10TypeSystem_containsGenericParam((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_scope, Nr_p)) {
                 NrxRelease(Nr_p);
-                NrrrAM2x4Nira6Parser4Type(Nry__rc_t3974);
+                NrrrAM2x4Nira6Parser4Type(Nry__rc_t3978);
                 NrxRelease(Nr_t);
                 NrxRelease(Nr_scope);
                 return 1;
             }
             NrxRelease(Nr_p);
         }
-        NrrrAM2x4Nira6Parser4Type(Nry__rc_t3974);
-        Nr_Bool Nry__rc_t3975 = NrmM2x4Nira8Analyzer10TypeSystem_containsGenericParam((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser11ClosureType*)((NrM2x4Nira6Parser11ClosureType*)(Nr_t)))->Nr_returnType);
+        NrrrAM2x4Nira6Parser4Type(Nry__rc_t3978);
+        Nr_Bool Nry__rc_t3979 = NrmM2x4Nira8Analyzer10TypeSystem_containsGenericParam((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_scope, ((NrM2x4Nira6Parser11ClosureType*)((NrM2x4Nira6Parser11ClosureType*)(Nr_t)))->Nr_returnType);
         NrxRelease(Nr_t);
         NrxRelease(Nr_scope);
-        return Nry__rc_t3975;
+        return Nry__rc_t3979;
     }
     if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser9UnionType))) {
-        NrAM2x4Nira6Parser4Type Nry__rc_t3976 = NrraAM2x4Nira6Parser4Type(((NrM2x4Nira6Parser9UnionType*)((NrM2x4Nira6Parser9UnionType*)(Nr_t)))->Nr_members);
-        NrAM2x4Nira6Parser4Type NryTmp924 = Nry__rc_t3976;
+        NrAM2x4Nira6Parser4Type Nry__rc_t3980 = NrraAM2x4Nira6Parser4Type(((NrM2x4Nira6Parser9UnionType*)((NrM2x4Nira6Parser9UnionType*)(Nr_t)))->Nr_members);
+        NrAM2x4Nira6Parser4Type NryTmp924 = Nry__rc_t3980;
         Nr_Int NryTmp925 = NrAM2x4Nira6Parser4Type_count(NryTmp924);
         for (Nr_Int NryTmp926 = 0; NryTmp926 < NryTmp925; NryTmp926++) {
             NrM2x4Nira6Parser4Type* Nr_m = ((NrM2x4Nira6Parser4Type*)NrxRetain(NryTmp924.heap->items[NryTmp926]));
             if (NrmM2x4Nira8Analyzer10TypeSystem_containsGenericParam((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_scope, Nr_m)) {
                 NrxRelease(Nr_m);
-                NrrrAM2x4Nira6Parser4Type(Nry__rc_t3976);
+                NrrrAM2x4Nira6Parser4Type(Nry__rc_t3980);
                 NrxRelease(Nr_t);
                 NrxRelease(Nr_scope);
                 return 1;
             }
             NrxRelease(Nr_m);
         }
-        NrrrAM2x4Nira6Parser4Type(Nry__rc_t3976);
+        NrrrAM2x4Nira6Parser4Type(Nry__rc_t3980);
         NrxRelease(Nr_t);
         NrxRelease(Nr_scope);
         return 0;
@@ -55425,9 +54860,9 @@ NrM2x4Nira8Analyzer5Scope* NrmM2x4Nira8Analyzer10TypeSystem_extractModuleScopeFo
         if ((Nr_cur != NULL && NrxIsSubclass(((NrxObject*)Nr_cur)->type_info, &Nrti_NrM2x4Nira6Parser10MemberType))) {
             NrM2x4Nira6Parser10MemberType* Nr_m = ((NrM2x4Nira6Parser10MemberType*)NrxRetain(((NrM2x4Nira6Parser10MemberType*)(Nr_cur))));
             NrA6String_insert(NrA6String_uniq(&(Nr_segs)), 0LL, ((NrM2x4Nira6Parser10MemberType*)Nr_m)->Nr_member);
-            NrM2x4Nira6Parser4Type* Nry__rc_t3977 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser10MemberType*)Nr_m)->Nr_baseType));
+            NrM2x4Nira6Parser4Type* Nry__rc_t3981 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser10MemberType*)Nr_m)->Nr_baseType));
             NrxRelease(Nr_cur);
-            Nr_cur = Nry__rc_t3977;
+            Nr_cur = Nry__rc_t3981;
             NrxRelease(Nr_m);
         } else {
             if ((Nr_cur != NULL && NrxIsSubclass(((NrxObject*)Nr_cur)->type_info, &Nrti_NrM2x4Nira6Parser8UnitType))) {
@@ -55449,12 +54884,12 @@ NrM2x4Nira8Analyzer5Scope* NrmM2x4Nira8Analyzer10TypeSystem_extractModuleScopeFo
     }
     Nr_String Nr_key = NrmM2x4Nira8Analyzer15AnalyzerContext_joinModulePath((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self)->Nr_ctx, Nr_segs);
     if (NrH6StringM2x4Nira8Analyzer5Scope_has(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self)->Nr_ctx)->Nr_moduleScopes, Nr_key)) {
-        NrM2x4Nira8Analyzer5Scope* Nry__rc_t3978 = ((NrM2x4Nira8Analyzer5Scope*)NrxRetain(NrH6StringM2x4Nira8Analyzer5Scope_get(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self)->Nr_ctx)->Nr_moduleScopes, Nr_key)));
+        NrM2x4Nira8Analyzer5Scope* Nry__rc_t3982 = ((NrM2x4Nira8Analyzer5Scope*)NrxRetain(NrH6StringM2x4Nira8Analyzer5Scope_get(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self)->Nr_ctx)->Nr_moduleScopes, Nr_key)));
         Nrrr6String(Nr_key);
         NrxRelease(Nr_cur);
         NrrrA6String(Nr_segs);
         NrxRelease(Nr_baseType);
-        return Nry__rc_t3978;
+        return Nry__rc_t3982;
     }
     Nrrr6String(Nr_key);
     NrxRelease(Nr_cur);
@@ -55473,46 +54908,46 @@ NrM2x4Nira8Analyzer10SymbolInfo* NrmM2x4Nira8Analyzer10TypeSystem_resolveTypeSym
     }
     NrM2x4Nira8Analyzer5Scope* Nr_effScope = ((Nr_scope != NULL) ? ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_scope)))) : ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self)->Nr_ctx)->Nr_rootScope)))));
     if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser9ParenType))) {
-        NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3979 = NrmM2x4Nira8Analyzer10TypeSystem_resolveTypeSymbol((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser9ParenType*)((NrM2x4Nira6Parser9ParenType*)(Nr_t)))->Nr_inner, Nr_scope);
+        NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3983 = NrmM2x4Nira8Analyzer10TypeSystem_resolveTypeSymbol((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser9ParenType*)((NrM2x4Nira6Parser9ParenType*)(Nr_t)))->Nr_inner, Nr_scope);
         NrxRelease(Nr_effScope);
         NrxRelease(Nr_scope);
         NrxRelease(Nr_t);
-        return Nry__rc_t3979;
+        return Nry__rc_t3983;
     }
     if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser8UnitType))) {
         Nr_String Nr_name = Nrra6String(((NrM2x4Nira6Parser8UnitType*)((NrM2x4Nira6Parser8UnitType*)(Nr_t)))->Nr_symbol);
         NrM2x4Nira8Analyzer10SymbolInfo* Nr_sym = NrmM2x4Nira8Analyzer15AnalyzerContext_lookupTypeSymbol((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self)->Nr_ctx, Nr_effScope, Nr_name);
         if ((((((Nr_sym != NULL) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_kind == NrM2x4Nira8Analyzer10SymbolKind_typeAlias)) && (!NrM2x4Nira8Analyzer21isGenericTypeAliasSym(Nr_sym))) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_type != NULL)) && ((void*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_type) != (void*)(((NrM2x4Nira6Parser8UnitType*)(Nr_t)))))) {
             NrM2x4Nira8Analyzer5Scope* Nr_ds = NrmM2x4Nira8Analyzer10SymbolInfo_getDeclScope((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym);
-            NrM2x4Nira8Analyzer5Scope* Nry__rc_t3980 = ((Nr_ds != NULL) ? ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_ds)))) : ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_scope)))));
-            NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3981 = NrmM2x4Nira8Analyzer10TypeSystem_resolveTypeSymbol((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_type, Nry__rc_t3980);
-            NrxRelease(Nry__rc_t3980);
+            NrM2x4Nira8Analyzer5Scope* Nry__rc_t3984 = ((Nr_ds != NULL) ? ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_ds)))) : ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_scope)))));
+            NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3985 = NrmM2x4Nira8Analyzer10TypeSystem_resolveTypeSymbol((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_type, Nry__rc_t3984);
+            NrxRelease(Nry__rc_t3984);
             NrxRelease(Nr_ds);
             NrxRelease(Nr_sym);
             Nrrr6String(Nr_name);
             NrxRelease(Nr_effScope);
             NrxRelease(Nr_scope);
             NrxRelease(Nr_t);
-            return Nry__rc_t3981;
+            return Nry__rc_t3985;
         }
         if ((((Nr_sym != NULL) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_kind == NrM2x4Nira8Analyzer10SymbolKind_genericParam)) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_type != NULL))) {
             if ((!(((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_type != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_type)->type_info, &Nrti_NrM2x4Nira6Parser8UnitType)) && NrxStringEq(((NrM2x4Nira6Parser8UnitType*)((NrM2x4Nira6Parser8UnitType*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_type)))->Nr_symbol, Nr_name))))) {
-                NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3982 = NrmM2x4Nira8Analyzer10TypeSystem_resolveTypeSymbol((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_type, Nr_scope);
+                NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3986 = NrmM2x4Nira8Analyzer10TypeSystem_resolveTypeSymbol((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_type, Nr_scope);
                 NrxRelease(Nr_sym);
                 Nrrr6String(Nr_name);
                 NrxRelease(Nr_effScope);
                 NrxRelease(Nr_scope);
                 NrxRelease(Nr_t);
-                return Nry__rc_t3982;
+                return Nry__rc_t3986;
             }
         }
-        NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3983 = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(Nr_sym));
+        NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3987 = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(Nr_sym));
         NrxRelease(Nr_sym);
         Nrrr6String(Nr_name);
         NrxRelease(Nr_effScope);
         NrxRelease(Nr_scope);
         NrxRelease(Nr_t);
-        return Nry__rc_t3983;
+        return Nry__rc_t3987;
     }
     if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser10MemberType))) {
         NrM2x4Nira8Analyzer5Scope* Nr_modScope = NrmM2x4Nira8Analyzer10TypeSystem_extractModuleScopeForBase((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser10MemberType*)((NrM2x4Nira6Parser10MemberType*)(Nr_t)))->Nr_baseType);
@@ -55520,33 +54955,33 @@ NrM2x4Nira8Analyzer10SymbolInfo* NrmM2x4Nira8Analyzer10TypeSystem_resolveTypeSym
             NrM2x4Nira8Analyzer10SymbolInfo* Nr_memSym = NrmM2x4Nira8Analyzer5Scope_lookupLocal((NrM2x4Nira8Analyzer5Scope*)Nr_modScope, ((NrM2x4Nira6Parser10MemberType*)((NrM2x4Nira6Parser10MemberType*)(Nr_t)))->Nr_member);
             if ((((((Nr_memSym != NULL) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_memSym)->Nr_kind == NrM2x4Nira8Analyzer10SymbolKind_typeAlias)) && (!NrM2x4Nira8Analyzer21isGenericTypeAliasSym(Nr_memSym))) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_memSym)->Nr_type != NULL)) && ((void*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_memSym)->Nr_type) != (void*)(((NrM2x4Nira6Parser10MemberType*)(Nr_t)))))) {
                 NrM2x4Nira8Analyzer5Scope* Nr_ds = NrmM2x4Nira8Analyzer10SymbolInfo_getDeclScope((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_memSym);
-                NrM2x4Nira8Analyzer5Scope* Nry__rc_t3984 = ((Nr_ds != NULL) ? ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_ds)))) : ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_modScope)))));
-                NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3985 = NrmM2x4Nira8Analyzer10TypeSystem_resolveTypeSymbol((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_memSym)->Nr_type, Nry__rc_t3984);
-                NrxRelease(Nry__rc_t3984);
+                NrM2x4Nira8Analyzer5Scope* Nry__rc_t3988 = ((Nr_ds != NULL) ? ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_ds)))) : ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_modScope)))));
+                NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3989 = NrmM2x4Nira8Analyzer10TypeSystem_resolveTypeSymbol((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_memSym)->Nr_type, Nry__rc_t3988);
+                NrxRelease(Nry__rc_t3988);
                 NrxRelease(Nr_ds);
                 NrxRelease(Nr_memSym);
                 NrxRelease(Nr_modScope);
                 NrxRelease(Nr_effScope);
                 NrxRelease(Nr_scope);
                 NrxRelease(Nr_t);
-                return Nry__rc_t3985;
+                return Nry__rc_t3989;
             }
-            NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3986 = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(Nr_memSym));
+            NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3990 = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(Nr_memSym));
             NrxRelease(Nr_memSym);
             NrxRelease(Nr_modScope);
             NrxRelease(Nr_effScope);
             NrxRelease(Nr_scope);
             NrxRelease(Nr_t);
-            return Nry__rc_t3986;
+            return Nry__rc_t3990;
         }
         NrM2x4Nira8Analyzer10SymbolInfo* Nr_baseSym = NrmM2x4Nira8Analyzer10TypeSystem_resolveTypeSymbol((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser10MemberType*)((NrM2x4Nira6Parser10MemberType*)(Nr_t)))->Nr_baseType, Nr_scope);
         if (((Nr_baseSym != NULL) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym)->Nr_memberScope != NULL))) {
             NrM2x4Nira8Analyzer10SymbolInfo* Nr_memSym = NrmM2x4Nira8Analyzer5Scope_lookupLocal((NrM2x4Nira8Analyzer5Scope*)((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym)->Nr_memberScope, ((NrM2x4Nira6Parser10MemberType*)((NrM2x4Nira6Parser10MemberType*)(Nr_t)))->Nr_member);
             if ((((((Nr_memSym != NULL) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_memSym)->Nr_kind == NrM2x4Nira8Analyzer10SymbolKind_typeAlias)) && (!NrM2x4Nira8Analyzer21isGenericTypeAliasSym(Nr_memSym))) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_memSym)->Nr_type != NULL)) && ((void*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_memSym)->Nr_type) != (void*)(((NrM2x4Nira6Parser10MemberType*)(Nr_t)))))) {
                 NrM2x4Nira8Analyzer5Scope* Nr_ds = NrmM2x4Nira8Analyzer10SymbolInfo_getDeclScope((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_memSym);
-                NrM2x4Nira8Analyzer5Scope* Nry__rc_t3987 = ((Nr_ds != NULL) ? ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_ds)))) : ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym)->Nr_memberScope)))));
-                NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3988 = NrmM2x4Nira8Analyzer10TypeSystem_resolveTypeSymbol((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_memSym)->Nr_type, Nry__rc_t3987);
-                NrxRelease(Nry__rc_t3987);
+                NrM2x4Nira8Analyzer5Scope* Nry__rc_t3991 = ((Nr_ds != NULL) ? ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_ds)))) : ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym)->Nr_memberScope)))));
+                NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3992 = NrmM2x4Nira8Analyzer10TypeSystem_resolveTypeSymbol((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_memSym)->Nr_type, Nry__rc_t3991);
+                NrxRelease(Nry__rc_t3991);
                 NrxRelease(Nr_ds);
                 NrxRelease(Nr_memSym);
                 NrxRelease(Nr_baseSym);
@@ -55554,16 +54989,16 @@ NrM2x4Nira8Analyzer10SymbolInfo* NrmM2x4Nira8Analyzer10TypeSystem_resolveTypeSym
                 NrxRelease(Nr_effScope);
                 NrxRelease(Nr_scope);
                 NrxRelease(Nr_t);
-                return Nry__rc_t3988;
+                return Nry__rc_t3992;
             }
-            NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3989 = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(Nr_memSym));
+            NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3993 = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(Nr_memSym));
             NrxRelease(Nr_memSym);
             NrxRelease(Nr_baseSym);
             NrxRelease(Nr_modScope);
             NrxRelease(Nr_effScope);
             NrxRelease(Nr_scope);
             NrxRelease(Nr_t);
-            return Nry__rc_t3989;
+            return Nry__rc_t3993;
         }
         NrxRelease(Nr_baseSym);
         NrxRelease(Nr_modScope);
@@ -55578,25 +55013,25 @@ NrM2x4Nira8Analyzer10SymbolInfo* NrmM2x4Nira8Analyzer10TypeSystem_resolveTypeSym
             NrM2x4Nira6Parser13TypeAliasDecl* Nr_ta = ((NrM2x4Nira6Parser13TypeAliasDecl*)((NrM2x4Nira6Parser4Node*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym)->Nr_declNode)));
             if ((((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser13TypeAliasDecl*)Nr_ta)->Nr_typeLiteral)->Nr_type != NULL)) {
                 NrM2x4Nira8Analyzer5Scope* Nr_ds = NrmM2x4Nira8Analyzer10SymbolInfo_getDeclScope((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym);
-                NrM2x4Nira8Analyzer5Scope* Nry__rc_t3990 = ((Nr_ds != NULL) ? ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_ds)))) : ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_scope)))));
-                NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3991 = NrmM2x4Nira8Analyzer10TypeSystem_resolveTypeSymbol((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser13TypeAliasDecl*)Nr_ta)->Nr_typeLiteral)->Nr_type, Nry__rc_t3990);
-                NrxRelease(Nry__rc_t3990);
+                NrM2x4Nira8Analyzer5Scope* Nry__rc_t3994 = ((Nr_ds != NULL) ? ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_ds)))) : ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_scope)))));
+                NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3995 = NrmM2x4Nira8Analyzer10TypeSystem_resolveTypeSymbol((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser13TypeAliasDecl*)Nr_ta)->Nr_typeLiteral)->Nr_type, Nry__rc_t3994);
+                NrxRelease(Nry__rc_t3994);
                 NrxRelease(Nr_ds);
                 NrxRelease(Nr_ta);
                 NrxRelease(Nr_baseSym);
                 NrxRelease(Nr_effScope);
                 NrxRelease(Nr_scope);
                 NrxRelease(Nr_t);
-                return Nry__rc_t3991;
+                return Nry__rc_t3995;
             }
             NrxRelease(Nr_ta);
         }
-        NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3992 = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(Nr_baseSym));
+        NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t3996 = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(Nr_baseSym));
         NrxRelease(Nr_baseSym);
         NrxRelease(Nr_effScope);
         NrxRelease(Nr_scope);
         NrxRelease(Nr_t);
-        return Nry__rc_t3992;
+        return Nry__rc_t3996;
     }
     NrxRelease(Nr_effScope);
     NrxRelease(Nr_scope);
@@ -55613,10 +55048,10 @@ NrM2x4Nira6Parser4Type* NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType(NrM2x4
         return NULL;
     }
     if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser9ParenType))) {
-        NrM2x4Nira6Parser4Type* Nry__rc_t3993 = NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser9ParenType*)((NrM2x4Nira6Parser9ParenType*)(Nr_t)))->Nr_inner, Nr_scope);
+        NrM2x4Nira6Parser4Type* Nry__rc_t3997 = NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser9ParenType*)((NrM2x4Nira6Parser9ParenType*)(Nr_t)))->Nr_inner, Nr_scope);
         NrxRelease(Nr_scope);
         NrxRelease(Nr_t);
-        return Nry__rc_t3993;
+        return Nry__rc_t3997;
     }
     if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser8UnitType))) {
         Nr_String Nr_name = Nrra6String(((NrM2x4Nira6Parser8UnitType*)((NrM2x4Nira6Parser8UnitType*)(Nr_t)))->Nr_symbol);
@@ -55625,46 +55060,46 @@ NrM2x4Nira6Parser4Type* NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType(NrM2x4
             if ((Nr_sym != NULL)) {
                 if ((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_kind == NrM2x4Nira8Analyzer10SymbolKind_genericParam)) {
                     if (((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_type != NULL) && (!(((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_type != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_type)->type_info, &Nrti_NrM2x4Nira6Parser8UnitType)) && NrxStringEq(((NrM2x4Nira6Parser8UnitType*)((NrM2x4Nira6Parser8UnitType*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_type)))->Nr_symbol, Nr_name)))))) {
-                        NrM2x4Nira6Parser4Type* Nry__rc_t3994 = NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_type, Nr_scope);
+                        NrM2x4Nira6Parser4Type* Nry__rc_t3998 = NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_type, Nr_scope);
                         NrxRelease(Nr_sym);
                         Nrrr6String(Nr_name);
                         NrxRelease(Nr_scope);
                         NrxRelease(Nr_t);
-                        return Nry__rc_t3994;
+                        return Nry__rc_t3998;
                     }
-                    NrM2x4Nira6Parser8UnitType* Nry__rc_t3995 = ((NrM2x4Nira6Parser8UnitType*)NrxRetain(((NrM2x4Nira6Parser8UnitType*)(Nr_t))));
+                    NrM2x4Nira6Parser8UnitType* Nry__rc_t3999 = ((NrM2x4Nira6Parser8UnitType*)NrxRetain(((NrM2x4Nira6Parser8UnitType*)(Nr_t))));
                     NrxRelease(Nr_sym);
                     Nrrr6String(Nr_name);
                     NrxRelease(Nr_scope);
                     NrxRelease(Nr_t);
-                    return ((NrM2x4Nira6Parser4Type*)Nry__rc_t3995);
+                    return ((NrM2x4Nira6Parser4Type*)Nry__rc_t3999);
                 }
                 if ((((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_kind == NrM2x4Nira8Analyzer10SymbolKind_typeAlias) && (!NrM2x4Nira8Analyzer21isGenericTypeAliasSym(Nr_sym))) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_type != NULL))) {
                     NrM2x4Nira8Analyzer5Scope* Nr_ds = NrmM2x4Nira8Analyzer10SymbolInfo_getDeclScope((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym);
-                    NrM2x4Nira8Analyzer5Scope* Nry__rc_t3996 = ((Nr_ds != NULL) ? ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_ds)))) : ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_scope)))));
-                    NrM2x4Nira6Parser4Type* Nry__rc_t3997 = NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_type, Nry__rc_t3996);
-                    NrxRelease(Nry__rc_t3996);
+                    NrM2x4Nira8Analyzer5Scope* Nry__rc_t4000 = ((Nr_ds != NULL) ? ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_ds)))) : ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_scope)))));
+                    NrM2x4Nira6Parser4Type* Nry__rc_t4001 = NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_type, Nry__rc_t4000);
+                    NrxRelease(Nry__rc_t4000);
                     NrxRelease(Nr_ds);
                     NrxRelease(Nr_sym);
                     Nrrr6String(Nr_name);
                     NrxRelease(Nr_scope);
                     NrxRelease(Nr_t);
-                    return Nry__rc_t3997;
+                    return Nry__rc_t4001;
                 }
                 if ((((((((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_kind == NrM2x4Nira8Analyzer10SymbolKind_class) || (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_kind == NrM2x4Nira8Analyzer10SymbolKind_struct)) || (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_kind == NrM2x4Nira8Analyzer10SymbolKind_union)) || (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_kind == NrM2x4Nira8Analyzer10SymbolKind_enum))) && (NrA6String_count(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_modulePath) > 0LL)) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_type != NULL))) {
-                    NrM2x4Nira6Parser4Type* Nry__rc_t3998 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_type));
+                    NrM2x4Nira6Parser4Type* Nry__rc_t4002 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_type));
                     NrxRelease(Nr_sym);
                     Nrrr6String(Nr_name);
                     NrxRelease(Nr_scope);
                     NrxRelease(Nr_t);
-                    return Nry__rc_t3998;
+                    return Nry__rc_t4002;
                 }
-                NrM2x4Nira6Parser8UnitType* Nry__rc_t3999 = ((NrM2x4Nira6Parser8UnitType*)NrxRetain(((NrM2x4Nira6Parser8UnitType*)(Nr_t))));
+                NrM2x4Nira6Parser8UnitType* Nry__rc_t4003 = ((NrM2x4Nira6Parser8UnitType*)NrxRetain(((NrM2x4Nira6Parser8UnitType*)(Nr_t))));
                 NrxRelease(Nr_sym);
                 Nrrr6String(Nr_name);
                 NrxRelease(Nr_scope);
                 NrxRelease(Nr_t);
-                return ((NrM2x4Nira6Parser4Type*)Nry__rc_t3999);
+                return ((NrM2x4Nira6Parser4Type*)Nry__rc_t4003);
             }
             NrxRelease(Nr_sym);
         }
@@ -55672,23 +55107,23 @@ NrM2x4Nira6Parser4Type* NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType(NrM2x4
             NrM2x4Nira8Analyzer10SymbolInfo* Nr_al = ((NrM2x4Nira8Analyzer10SymbolInfo*)NrxRetain(NrH6StringM2x4Nira8Analyzer10SymbolInfo_get(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self)->Nr_ctx)->Nr_typeAliases, Nr_name)));
             if ((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_al)->Nr_type != NULL)) {
                 NrM2x4Nira8Analyzer5Scope* Nr_ds = NrmM2x4Nira8Analyzer10SymbolInfo_getDeclScope((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_al);
-                NrM2x4Nira8Analyzer5Scope* Nry__rc_t4000 = ((Nr_ds != NULL) ? ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_ds)))) : ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_scope)))));
-                NrM2x4Nira6Parser4Type* Nry__rc_t4001 = NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_al)->Nr_type, Nry__rc_t4000);
-                NrxRelease(Nry__rc_t4000);
+                NrM2x4Nira8Analyzer5Scope* Nry__rc_t4004 = ((Nr_ds != NULL) ? ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_ds)))) : ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_scope)))));
+                NrM2x4Nira6Parser4Type* Nry__rc_t4005 = NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_al)->Nr_type, Nry__rc_t4004);
+                NrxRelease(Nry__rc_t4004);
                 NrxRelease(Nr_ds);
                 NrxRelease(Nr_al);
                 Nrrr6String(Nr_name);
                 NrxRelease(Nr_scope);
                 NrxRelease(Nr_t);
-                return Nry__rc_t4001;
+                return Nry__rc_t4005;
             }
             NrxRelease(Nr_al);
         }
-        NrM2x4Nira6Parser8UnitType* Nry__rc_t4002 = ((NrM2x4Nira6Parser8UnitType*)NrxRetain(((NrM2x4Nira6Parser8UnitType*)(Nr_t))));
+        NrM2x4Nira6Parser8UnitType* Nry__rc_t4006 = ((NrM2x4Nira6Parser8UnitType*)NrxRetain(((NrM2x4Nira6Parser8UnitType*)(Nr_t))));
         Nrrr6String(Nr_name);
         NrxRelease(Nr_scope);
         NrxRelease(Nr_t);
-        return ((NrM2x4Nira6Parser4Type*)Nry__rc_t4002);
+        return ((NrM2x4Nira6Parser4Type*)Nry__rc_t4006);
     }
     if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser10MemberType))) {
         NrM2x4Nira8Analyzer5Scope* Nr_modScope = NrmM2x4Nira8Analyzer10TypeSystem_extractModuleScopeForBase((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser10MemberType*)((NrM2x4Nira6Parser10MemberType*)(Nr_t)))->Nr_baseType);
@@ -55696,22 +55131,22 @@ NrM2x4Nira6Parser4Type* NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType(NrM2x4
             NrM2x4Nira8Analyzer10SymbolInfo* Nr_memSym = NrmM2x4Nira8Analyzer5Scope_lookupLocal((NrM2x4Nira8Analyzer5Scope*)Nr_modScope, ((NrM2x4Nira6Parser10MemberType*)((NrM2x4Nira6Parser10MemberType*)(Nr_t)))->Nr_member);
             if (((((Nr_memSym != NULL) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_memSym)->Nr_kind == NrM2x4Nira8Analyzer10SymbolKind_typeAlias)) && (!NrM2x4Nira8Analyzer21isGenericTypeAliasSym(Nr_memSym))) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_memSym)->Nr_type != NULL))) {
                 NrM2x4Nira8Analyzer5Scope* Nr_ds = NrmM2x4Nira8Analyzer10SymbolInfo_getDeclScope((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_memSym);
-                NrM2x4Nira8Analyzer5Scope* Nry__rc_t4003 = ((Nr_ds != NULL) ? ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_ds)))) : ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_modScope)))));
-                NrM2x4Nira6Parser4Type* Nry__rc_t4004 = NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_memSym)->Nr_type, Nry__rc_t4003);
-                NrxRelease(Nry__rc_t4003);
+                NrM2x4Nira8Analyzer5Scope* Nry__rc_t4007 = ((Nr_ds != NULL) ? ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_ds)))) : ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_modScope)))));
+                NrM2x4Nira6Parser4Type* Nry__rc_t4008 = NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_memSym)->Nr_type, Nry__rc_t4007);
+                NrxRelease(Nry__rc_t4007);
                 NrxRelease(Nr_ds);
                 NrxRelease(Nr_memSym);
                 NrxRelease(Nr_modScope);
                 NrxRelease(Nr_scope);
                 NrxRelease(Nr_t);
-                return Nry__rc_t4004;
+                return Nry__rc_t4008;
             }
-            NrM2x4Nira6Parser10MemberType* Nry__rc_t4005 = ((NrM2x4Nira6Parser10MemberType*)NrxRetain(((NrM2x4Nira6Parser10MemberType*)(Nr_t))));
+            NrM2x4Nira6Parser10MemberType* Nry__rc_t4009 = ((NrM2x4Nira6Parser10MemberType*)NrxRetain(((NrM2x4Nira6Parser10MemberType*)(Nr_t))));
             NrxRelease(Nr_memSym);
             NrxRelease(Nr_modScope);
             NrxRelease(Nr_scope);
             NrxRelease(Nr_t);
-            return ((NrM2x4Nira6Parser4Type*)Nry__rc_t4005);
+            return ((NrM2x4Nira6Parser4Type*)Nry__rc_t4009);
         }
         NrM2x4Nira6Parser4Type* Nr_baseT = NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser10MemberType*)((NrM2x4Nira6Parser10MemberType*)(Nr_t)))->Nr_baseType, Nr_scope);
         NrM2x4Nira6Parser4Type* Nr_nb = ((Nr_baseT != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_baseT)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser10MemberType*)((NrM2x4Nira6Parser10MemberType*)(Nr_t)))->Nr_baseType)))));
@@ -55720,9 +55155,9 @@ NrM2x4Nira6Parser4Type* NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType(NrM2x4
             NrM2x4Nira8Analyzer10SymbolInfo* Nr_memSym = NrmM2x4Nira8Analyzer5Scope_lookupLocal((NrM2x4Nira8Analyzer5Scope*)((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym)->Nr_memberScope, ((NrM2x4Nira6Parser10MemberType*)((NrM2x4Nira6Parser10MemberType*)(Nr_t)))->Nr_member);
             if (((((Nr_memSym != NULL) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_memSym)->Nr_kind == NrM2x4Nira8Analyzer10SymbolKind_typeAlias)) && (!NrM2x4Nira8Analyzer21isGenericTypeAliasSym(Nr_memSym))) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_memSym)->Nr_type != NULL))) {
                 NrM2x4Nira8Analyzer5Scope* Nr_ds = NrmM2x4Nira8Analyzer10SymbolInfo_getDeclScope((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_memSym);
-                NrM2x4Nira8Analyzer5Scope* Nry__rc_t4006 = ((Nr_ds != NULL) ? ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_ds)))) : ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym)->Nr_memberScope)))));
-                NrM2x4Nira6Parser4Type* Nry__rc_t4007 = NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_memSym)->Nr_type, Nry__rc_t4006);
-                NrxRelease(Nry__rc_t4006);
+                NrM2x4Nira8Analyzer5Scope* Nry__rc_t4010 = ((Nr_ds != NULL) ? ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_ds)))) : ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym)->Nr_memberScope)))));
+                NrM2x4Nira6Parser4Type* Nry__rc_t4011 = NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_memSym)->Nr_type, Nry__rc_t4010);
+                NrxRelease(Nry__rc_t4010);
                 NrxRelease(Nr_ds);
                 NrxRelease(Nr_memSym);
                 NrxRelease(Nr_baseSym);
@@ -55731,34 +55166,34 @@ NrM2x4Nira6Parser4Type* NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType(NrM2x4
                 NrxRelease(Nr_modScope);
                 NrxRelease(Nr_scope);
                 NrxRelease(Nr_t);
-                return Nry__rc_t4007;
+                return Nry__rc_t4011;
             }
             NrxRelease(Nr_memSym);
         }
         if ((Nr_nb == ((NrM2x4Nira6Parser10MemberType*)((NrM2x4Nira6Parser10MemberType*)(Nr_t)))->Nr_baseType)) {
-            NrM2x4Nira6Parser10MemberType* Nry__rc_t4008 = ((NrM2x4Nira6Parser10MemberType*)NrxRetain(((NrM2x4Nira6Parser10MemberType*)(Nr_t))));
+            NrM2x4Nira6Parser10MemberType* Nry__rc_t4012 = ((NrM2x4Nira6Parser10MemberType*)NrxRetain(((NrM2x4Nira6Parser10MemberType*)(Nr_t))));
             NrxRelease(Nr_baseSym);
             NrxRelease(Nr_nb);
             NrxRelease(Nr_baseT);
             NrxRelease(Nr_modScope);
             NrxRelease(Nr_scope);
             NrxRelease(Nr_t);
-            return ((NrM2x4Nira6Parser4Type*)Nry__rc_t4008);
+            return ((NrM2x4Nira6Parser4Type*)Nry__rc_t4012);
         }
-        NrM2x4Nira6Parser10MemberType* Nry__rc_t4009 = NrnM2x4Nira6Parser10MemberType(Nr_nb, ((NrM2x4Nira6Parser10MemberType*)((NrM2x4Nira6Parser10MemberType*)(Nr_t)))->Nr_member);
+        NrM2x4Nira6Parser10MemberType* Nry__rc_t4013 = NrnM2x4Nira6Parser10MemberType(Nr_nb, ((NrM2x4Nira6Parser10MemberType*)((NrM2x4Nira6Parser10MemberType*)(Nr_t)))->Nr_member);
         NrxRelease(Nr_baseSym);
         NrxRelease(Nr_nb);
         NrxRelease(Nr_baseT);
         NrxRelease(Nr_modScope);
         NrxRelease(Nr_scope);
         NrxRelease(Nr_t);
-        return ((NrM2x4Nira6Parser4Type*)Nry__rc_t4009);
+        return ((NrM2x4Nira6Parser4Type*)Nry__rc_t4013);
     }
     if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser11GenericType))) {
         NrAM2x4Nira6Parser4Type Nr_args = ((NrAM2x4Nira6Parser4Type){ .heap = NULL });
         Nr_Bool Nr_argsChanged = 0;
-        NrAM2x4Nira6Parser4Type Nry__rc_t4010 = NrraAM2x4Nira6Parser4Type(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_t)))->Nr_args);
-        NrAM2x4Nira6Parser4Type NryTmp927 = Nry__rc_t4010;
+        NrAM2x4Nira6Parser4Type Nry__rc_t4014 = NrraAM2x4Nira6Parser4Type(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_t)))->Nr_args);
+        NrAM2x4Nira6Parser4Type NryTmp927 = Nry__rc_t4014;
         Nr_Int NryTmp928 = NrAM2x4Nira6Parser4Type_count(NryTmp927);
         for (Nr_Int NryTmp929 = 0; NryTmp929 < NryTmp928; NryTmp929++) {
             NrM2x4Nira6Parser4Type* Nr_a = ((NrM2x4Nira6Parser4Type*)NrxRetain(NryTmp927.heap->items[NryTmp929]));
@@ -55772,7 +55207,7 @@ NrM2x4Nira6Parser4Type* NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType(NrM2x4
             NrxRelease(Nr_ca);
             NrxRelease(Nr_a);
         }
-        NrrrAM2x4Nira6Parser4Type(Nry__rc_t4010);
+        NrrrAM2x4Nira6Parser4Type(Nry__rc_t4014);
         NrM2x4Nira8Analyzer10SymbolInfo* Nr_rawBaseSym = NrmM2x4Nira8Analyzer10TypeSystem_resolveTypeSymbol((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_t)))->Nr_baseType, Nr_scope);
         if (((NrM2x4Nira8Analyzer21isGenericTypeAliasSym(Nr_rawBaseSym) && (Nr_rawBaseSym != NULL)) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_rawBaseSym)->Nr_declNode != NULL))) {
             NrM2x4Nira6Parser13TypeAliasDecl* Nr_ta = ((NrM2x4Nira6Parser13TypeAliasDecl*)((NrM2x4Nira6Parser4Node*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_rawBaseSym)->Nr_declNode)));
@@ -55785,9 +55220,9 @@ NrM2x4Nira6Parser4Type* NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType(NrM2x4
                 }
                 NrM2x4Nira6Parser4Type* Nr_expanded = NrmM2x4Nira8Analyzer10TypeSystem_substituteType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser13TypeAliasDecl*)Nr_ta)->Nr_typeLiteral)->Nr_type, Nr_bindings);
                 NrM2x4Nira8Analyzer5Scope* Nr_ds = NrmM2x4Nira8Analyzer10SymbolInfo_getDeclScope((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_rawBaseSym);
-                NrM2x4Nira8Analyzer5Scope* Nry__rc_t4011 = ((Nr_ds != NULL) ? ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_ds)))) : ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_scope)))));
-                NrM2x4Nira6Parser4Type* Nry__rc_t4012 = NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_expanded, Nry__rc_t4011);
-                NrxRelease(Nry__rc_t4011);
+                NrM2x4Nira8Analyzer5Scope* Nry__rc_t4015 = ((Nr_ds != NULL) ? ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_ds)))) : ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_scope)))));
+                NrM2x4Nira6Parser4Type* Nry__rc_t4016 = NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_expanded, Nry__rc_t4015);
+                NrxRelease(Nry__rc_t4015);
                 NrxRelease(Nr_ds);
                 NrxRelease(Nr_expanded);
                 NrrrH6StringM2x4Nira6Parser4Type(Nr_bindings);
@@ -55796,7 +55231,7 @@ NrM2x4Nira6Parser4Type* NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType(NrM2x4
                 NrrrAM2x4Nira6Parser4Type(Nr_args);
                 NrxRelease(Nr_scope);
                 NrxRelease(Nr_t);
-                return Nry__rc_t4012;
+                return Nry__rc_t4016;
             }
             NrxRelease(Nr_ta);
         }
@@ -55806,94 +55241,94 @@ NrM2x4Nira6Parser4Type* NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType(NrM2x4
             NrM2x4Nira8Analyzer10SymbolInfo* Nr_enumSym = NrmM2x4Nira8Analyzer10TypeSystem_resolveTypeSymbol((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, NrAM2x4Nira6Parser4Type_get(Nr_args, 0LL), Nr_scope);
             if ((((Nr_enumSym != NULL) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_enumSym)->Nr_kind == NrM2x4Nira8Analyzer10SymbolKind_enum)) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_enumSym)->Nr_declNode != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_enumSym)->Nr_declNode)->type_info, &Nrti_NrM2x4Nira6Parser8EnumDecl)))) {
                 NrM2x4Nira6Parser8EnumDecl* Nr_en = ((NrM2x4Nira6Parser8EnumDecl*)NrxRetain(((NrM2x4Nira6Parser8EnumDecl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_enumSym)->Nr_declNode))));
-                NrM2x4Nira6Parser4Type* Nry__rc_t4013 = NrmM2x4Nira8Analyzer10TypeSystem_autoFlagsStorageType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, NrAM2x4Nira6Parser10EnumMember_count(((NrM2x4Nira6Parser8EnumDecl*)Nr_en)->Nr_members));
-                NrAM2x4Nira6Parser4Type_append(&(Nr_args), Nry__rc_t4013);
-                NrxRelease(Nry__rc_t4013);
+                NrM2x4Nira6Parser4Type* Nry__rc_t4017 = NrmM2x4Nira8Analyzer10TypeSystem_autoFlagsStorageType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, NrAM2x4Nira6Parser10EnumMember_count(((NrM2x4Nira6Parser8EnumDecl*)Nr_en)->Nr_members));
+                NrAM2x4Nira6Parser4Type_append(&(Nr_args), Nry__rc_t4017);
+                NrxRelease(Nry__rc_t4017);
                 Nr_argsChanged = 1;
                 NrxRelease(Nr_en);
             }
             NrxRelease(Nr_enumSym);
         }
         if (((!Nr_argsChanged) && (Nr_nb == ((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_t)))->Nr_baseType))) {
-            NrM2x4Nira6Parser11GenericType* Nry__rc_t4014 = ((NrM2x4Nira6Parser11GenericType*)NrxRetain(((NrM2x4Nira6Parser11GenericType*)(Nr_t))));
+            NrM2x4Nira6Parser11GenericType* Nry__rc_t4018 = ((NrM2x4Nira6Parser11GenericType*)NrxRetain(((NrM2x4Nira6Parser11GenericType*)(Nr_t))));
             NrxRelease(Nr_nb);
             NrxRelease(Nr_baseT);
             NrxRelease(Nr_rawBaseSym);
             NrrrAM2x4Nira6Parser4Type(Nr_args);
             NrxRelease(Nr_scope);
             NrxRelease(Nr_t);
-            return ((NrM2x4Nira6Parser4Type*)Nry__rc_t4014);
+            return ((NrM2x4Nira6Parser4Type*)Nry__rc_t4018);
         }
-        NrM2x4Nira6Parser11GenericType* Nry__rc_t4015 = NrnM2x4Nira6Parser11GenericType(Nr_nb, Nr_args);
+        NrM2x4Nira6Parser11GenericType* Nry__rc_t4019 = NrnM2x4Nira6Parser11GenericType(Nr_nb, Nr_args);
         NrxRelease(Nr_nb);
         NrxRelease(Nr_baseT);
         NrxRelease(Nr_rawBaseSym);
         NrrrAM2x4Nira6Parser4Type(Nr_args);
         NrxRelease(Nr_scope);
         NrxRelease(Nr_t);
-        return ((NrM2x4Nira6Parser4Type*)Nry__rc_t4015);
+        return ((NrM2x4Nira6Parser4Type*)Nry__rc_t4019);
     }
     if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser12OptionalType))) {
         NrM2x4Nira6Parser4Type* Nr_inner = NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser12OptionalType*)((NrM2x4Nira6Parser12OptionalType*)(Nr_t)))->Nr_inner, Nr_scope);
         if (((Nr_inner == NULL) || (Nr_inner == ((NrM2x4Nira6Parser12OptionalType*)((NrM2x4Nira6Parser12OptionalType*)(Nr_t)))->Nr_inner))) {
-            NrM2x4Nira6Parser12OptionalType* Nry__rc_t4016 = ((NrM2x4Nira6Parser12OptionalType*)NrxRetain(((NrM2x4Nira6Parser12OptionalType*)(Nr_t))));
+            NrM2x4Nira6Parser12OptionalType* Nry__rc_t4020 = ((NrM2x4Nira6Parser12OptionalType*)NrxRetain(((NrM2x4Nira6Parser12OptionalType*)(Nr_t))));
             NrxRelease(Nr_inner);
             NrxRelease(Nr_scope);
             NrxRelease(Nr_t);
-            return ((NrM2x4Nira6Parser4Type*)Nry__rc_t4016);
+            return ((NrM2x4Nira6Parser4Type*)Nry__rc_t4020);
         }
-        NrM2x4Nira6Parser12OptionalType* Nry__rc_t4017 = NrnM2x4Nira6Parser12OptionalType(Nr_inner);
+        NrM2x4Nira6Parser12OptionalType* Nry__rc_t4021 = NrnM2x4Nira6Parser12OptionalType(Nr_inner);
         NrxRelease(Nr_inner);
         NrxRelease(Nr_scope);
         NrxRelease(Nr_t);
-        return ((NrM2x4Nira6Parser4Type*)Nry__rc_t4017);
+        return ((NrM2x4Nira6Parser4Type*)Nry__rc_t4021);
     }
     if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser9ErrorType))) {
         NrM2x4Nira6Parser4Type* Nr_inner = ((((NrM2x4Nira6Parser9ErrorType*)((NrM2x4Nira6Parser9ErrorType*)(Nr_t)))->Nr_inner != NULL) ? ((NrM2x4Nira6Parser4Type*)(NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser9ErrorType*)((NrM2x4Nira6Parser9ErrorType*)(Nr_t)))->Nr_inner, Nr_scope))) : ((NrM2x4Nira6Parser4Type*)(NULL)));
         if ((Nr_inner == ((NrM2x4Nira6Parser9ErrorType*)((NrM2x4Nira6Parser9ErrorType*)(Nr_t)))->Nr_inner)) {
-            NrM2x4Nira6Parser9ErrorType* Nry__rc_t4018 = ((NrM2x4Nira6Parser9ErrorType*)NrxRetain(((NrM2x4Nira6Parser9ErrorType*)(Nr_t))));
+            NrM2x4Nira6Parser9ErrorType* Nry__rc_t4022 = ((NrM2x4Nira6Parser9ErrorType*)NrxRetain(((NrM2x4Nira6Parser9ErrorType*)(Nr_t))));
             NrxRelease(Nr_inner);
             NrxRelease(Nr_scope);
             NrxRelease(Nr_t);
-            return ((NrM2x4Nira6Parser4Type*)Nry__rc_t4018);
+            return ((NrM2x4Nira6Parser4Type*)Nry__rc_t4022);
         }
-        NrM2x4Nira6Parser9ErrorType* Nry__rc_t4019 = NrnM2x4Nira6Parser9ErrorType(Nr_inner);
+        NrM2x4Nira6Parser9ErrorType* Nry__rc_t4023 = NrnM2x4Nira6Parser9ErrorType(Nr_inner);
         NrxRelease(Nr_inner);
         NrxRelease(Nr_scope);
         NrxRelease(Nr_t);
-        return ((NrM2x4Nira6Parser4Type*)Nry__rc_t4019);
+        return ((NrM2x4Nira6Parser4Type*)Nry__rc_t4023);
     }
     if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser9ArrayType))) {
         NrM2x4Nira6Parser4Type* Nr_el = NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser9ArrayType*)((NrM2x4Nira6Parser9ArrayType*)(Nr_t)))->Nr_element, Nr_scope);
-        NrM2x4Nira6Parser8UnitType* Nry__rc_t4020 = NrnM2x4Nira6Parser8UnitType(NrxConstString("Array", 5ULL));
-        NrAM2x4Nira6Parser4Type Nry__rc_t4021 = NryMkarr_NryTmp930(((Nr_el != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_el)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser9ArrayType*)((NrM2x4Nira6Parser9ArrayType*)(Nr_t)))->Nr_element))))));
-        NrM2x4Nira6Parser11GenericType* Nry__rc_t4022 = NrnM2x4Nira6Parser11GenericType(((NrM2x4Nira6Parser4Type*)Nry__rc_t4020), Nry__rc_t4021);
-        NrrrAM2x4Nira6Parser4Type(Nry__rc_t4021);
-        NrxRelease(Nry__rc_t4020);
+        NrM2x4Nira6Parser8UnitType* Nry__rc_t4024 = NrnM2x4Nira6Parser8UnitType(NrxConstString("Array", 5ULL));
+        NrAM2x4Nira6Parser4Type Nry__rc_t4025 = NryMkarr_NryTmp930(((Nr_el != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_el)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser9ArrayType*)((NrM2x4Nira6Parser9ArrayType*)(Nr_t)))->Nr_element))))));
+        NrM2x4Nira6Parser11GenericType* Nry__rc_t4026 = NrnM2x4Nira6Parser11GenericType(((NrM2x4Nira6Parser4Type*)Nry__rc_t4024), Nry__rc_t4025);
+        NrrrAM2x4Nira6Parser4Type(Nry__rc_t4025);
+        NrxRelease(Nry__rc_t4024);
         NrxRelease(Nr_el);
         NrxRelease(Nr_scope);
         NrxRelease(Nr_t);
-        return ((NrM2x4Nira6Parser4Type*)Nry__rc_t4022);
+        return ((NrM2x4Nira6Parser4Type*)Nry__rc_t4026);
     }
     if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser13HashTableType))) {
         NrM2x4Nira6Parser4Type* Nr_ck = NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser13HashTableType*)((NrM2x4Nira6Parser13HashTableType*)(Nr_t)))->Nr_key, Nr_scope);
         NrM2x4Nira6Parser4Type* Nr_cv = NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser13HashTableType*)((NrM2x4Nira6Parser13HashTableType*)(Nr_t)))->Nr_value, Nr_scope);
-        NrM2x4Nira6Parser8UnitType* Nry__rc_t4023 = NrnM2x4Nira6Parser8UnitType(NrxConstString("HashTable", 9ULL));
-        NrAM2x4Nira6Parser4Type Nry__rc_t4024 = NryMkarr_NryTmp931(((Nr_ck != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_ck)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser13HashTableType*)((NrM2x4Nira6Parser13HashTableType*)(Nr_t)))->Nr_key))))), ((Nr_cv != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_cv)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser13HashTableType*)((NrM2x4Nira6Parser13HashTableType*)(Nr_t)))->Nr_value))))));
-        NrM2x4Nira6Parser11GenericType* Nry__rc_t4025 = NrnM2x4Nira6Parser11GenericType(((NrM2x4Nira6Parser4Type*)Nry__rc_t4023), Nry__rc_t4024);
-        NrrrAM2x4Nira6Parser4Type(Nry__rc_t4024);
-        NrxRelease(Nry__rc_t4023);
+        NrM2x4Nira6Parser8UnitType* Nry__rc_t4027 = NrnM2x4Nira6Parser8UnitType(NrxConstString("HashTable", 9ULL));
+        NrAM2x4Nira6Parser4Type Nry__rc_t4028 = NryMkarr_NryTmp931(((Nr_ck != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_ck)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser13HashTableType*)((NrM2x4Nira6Parser13HashTableType*)(Nr_t)))->Nr_key))))), ((Nr_cv != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_cv)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser13HashTableType*)((NrM2x4Nira6Parser13HashTableType*)(Nr_t)))->Nr_value))))));
+        NrM2x4Nira6Parser11GenericType* Nry__rc_t4029 = NrnM2x4Nira6Parser11GenericType(((NrM2x4Nira6Parser4Type*)Nry__rc_t4027), Nry__rc_t4028);
+        NrrrAM2x4Nira6Parser4Type(Nry__rc_t4028);
+        NrxRelease(Nry__rc_t4027);
         NrxRelease(Nr_cv);
         NrxRelease(Nr_ck);
         NrxRelease(Nr_scope);
         NrxRelease(Nr_t);
-        return ((NrM2x4Nira6Parser4Type*)Nry__rc_t4025);
+        return ((NrM2x4Nira6Parser4Type*)Nry__rc_t4029);
     }
     if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser9TupleType))) {
         NrAM2x4Nira6Parser16TupleTypeElement Nr_els = ((NrAM2x4Nira6Parser16TupleTypeElement){ .heap = NULL });
         Nr_Bool Nr_changed = 0;
-        NrAM2x4Nira6Parser16TupleTypeElement Nry__rc_t4026 = NrraAM2x4Nira6Parser16TupleTypeElement(((NrM2x4Nira6Parser9TupleType*)((NrM2x4Nira6Parser9TupleType*)(Nr_t)))->Nr_elements);
-        NrAM2x4Nira6Parser16TupleTypeElement NryTmp932 = Nry__rc_t4026;
+        NrAM2x4Nira6Parser16TupleTypeElement Nry__rc_t4030 = NrraAM2x4Nira6Parser16TupleTypeElement(((NrM2x4Nira6Parser9TupleType*)((NrM2x4Nira6Parser9TupleType*)(Nr_t)))->Nr_elements);
+        NrAM2x4Nira6Parser16TupleTypeElement NryTmp932 = Nry__rc_t4030;
         Nr_Int NryTmp933 = NrAM2x4Nira6Parser16TupleTypeElement_count(NryTmp932);
         for (Nr_Int NryTmp934 = 0; NryTmp934 < NryTmp933; NryTmp934++) {
             NrM2x4Nira6Parser16TupleTypeElement* Nr_el = ((NrM2x4Nira6Parser16TupleTypeElement*)NrxRetain(NryTmp932.heap->items[NryTmp934]));
@@ -55902,32 +55337,32 @@ NrM2x4Nira6Parser4Type* NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType(NrM2x4
             if ((Nr_resT != ((NrM2x4Nira6Parser16TupleTypeElement*)Nr_el)->Nr_elemType)) {
                 Nr_changed = 1;
             }
-            NrM2x4Nira6Parser16TupleTypeElement* Nry__rc_t4027 = NrnM2x4Nira6Parser16TupleTypeElement(((NrM2x4Nira6Parser16TupleTypeElement*)Nr_el)->Nr_name, Nr_resT, ((NrM2x4Nira6Parser16TupleTypeElement*)Nr_el)->Nr_defaultValue);
-            NrAM2x4Nira6Parser16TupleTypeElement_append(NrAM2x4Nira6Parser16TupleTypeElement_uniq(&(Nr_els)), Nry__rc_t4027);
-            NrxRelease(Nry__rc_t4027);
+            NrM2x4Nira6Parser16TupleTypeElement* Nry__rc_t4031 = NrnM2x4Nira6Parser16TupleTypeElement(((NrM2x4Nira6Parser16TupleTypeElement*)Nr_el)->Nr_name, Nr_resT, ((NrM2x4Nira6Parser16TupleTypeElement*)Nr_el)->Nr_defaultValue);
+            NrAM2x4Nira6Parser16TupleTypeElement_append(NrAM2x4Nira6Parser16TupleTypeElement_uniq(&(Nr_els)), Nry__rc_t4031);
+            NrxRelease(Nry__rc_t4031);
             NrxRelease(Nr_resT);
             NrxRelease(Nr_nt);
             NrxRelease(Nr_el);
         }
-        NrrrAM2x4Nira6Parser16TupleTypeElement(Nry__rc_t4026);
+        NrrrAM2x4Nira6Parser16TupleTypeElement(Nry__rc_t4030);
         if ((!Nr_changed)) {
-            NrM2x4Nira6Parser9TupleType* Nry__rc_t4028 = ((NrM2x4Nira6Parser9TupleType*)NrxRetain(((NrM2x4Nira6Parser9TupleType*)(Nr_t))));
+            NrM2x4Nira6Parser9TupleType* Nry__rc_t4032 = ((NrM2x4Nira6Parser9TupleType*)NrxRetain(((NrM2x4Nira6Parser9TupleType*)(Nr_t))));
             NrrrAM2x4Nira6Parser16TupleTypeElement(Nr_els);
             NrxRelease(Nr_scope);
             NrxRelease(Nr_t);
-            return ((NrM2x4Nira6Parser4Type*)Nry__rc_t4028);
+            return ((NrM2x4Nira6Parser4Type*)Nry__rc_t4032);
         }
-        NrM2x4Nira6Parser9TupleType* Nry__rc_t4029 = NrnM2x4Nira6Parser9TupleType(Nr_els);
+        NrM2x4Nira6Parser9TupleType* Nry__rc_t4033 = NrnM2x4Nira6Parser9TupleType(Nr_els);
         NrrrAM2x4Nira6Parser16TupleTypeElement(Nr_els);
         NrxRelease(Nr_scope);
         NrxRelease(Nr_t);
-        return ((NrM2x4Nira6Parser4Type*)Nry__rc_t4029);
+        return ((NrM2x4Nira6Parser4Type*)Nry__rc_t4033);
     }
     if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser11ClosureType))) {
         NrAM2x4Nira6Parser4Type Nr_ps = ((NrAM2x4Nira6Parser4Type){ .heap = NULL });
         Nr_Bool Nr_changed = 0;
-        NrAM2x4Nira6Parser4Type Nry__rc_t4030 = NrraAM2x4Nira6Parser4Type(((NrM2x4Nira6Parser11ClosureType*)((NrM2x4Nira6Parser11ClosureType*)(Nr_t)))->Nr_params);
-        NrAM2x4Nira6Parser4Type NryTmp935 = Nry__rc_t4030;
+        NrAM2x4Nira6Parser4Type Nry__rc_t4034 = NrraAM2x4Nira6Parser4Type(((NrM2x4Nira6Parser11ClosureType*)((NrM2x4Nira6Parser11ClosureType*)(Nr_t)))->Nr_params);
+        NrAM2x4Nira6Parser4Type NryTmp935 = Nry__rc_t4034;
         Nr_Int NryTmp936 = NrAM2x4Nira6Parser4Type_count(NryTmp935);
         for (Nr_Int NryTmp937 = 0; NryTmp937 < NryTmp936; NryTmp937++) {
             NrM2x4Nira6Parser4Type* Nr_p = ((NrM2x4Nira6Parser4Type*)NrxRetain(NryTmp935.heap->items[NryTmp937]));
@@ -55941,48 +55376,48 @@ NrM2x4Nira6Parser4Type* NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType(NrM2x4
             NrxRelease(Nr_cp);
             NrxRelease(Nr_p);
         }
-        NrrrAM2x4Nira6Parser4Type(Nry__rc_t4030);
+        NrrrAM2x4Nira6Parser4Type(Nry__rc_t4034);
         NrM2x4Nira6Parser4Type* Nr_nr = NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser11ClosureType*)((NrM2x4Nira6Parser11ClosureType*)(Nr_t)))->Nr_returnType, Nr_scope);
         NrM2x4Nira6Parser4Type* Nr_resR = ((Nr_nr != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_nr)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser11ClosureType*)((NrM2x4Nira6Parser11ClosureType*)(Nr_t)))->Nr_returnType)))));
         if ((Nr_resR != ((NrM2x4Nira6Parser11ClosureType*)((NrM2x4Nira6Parser11ClosureType*)(Nr_t)))->Nr_returnType)) {
             Nr_changed = 1;
         }
         if ((!Nr_changed)) {
-            NrM2x4Nira6Parser11ClosureType* Nry__rc_t4031 = ((NrM2x4Nira6Parser11ClosureType*)NrxRetain(((NrM2x4Nira6Parser11ClosureType*)(Nr_t))));
+            NrM2x4Nira6Parser11ClosureType* Nry__rc_t4035 = ((NrM2x4Nira6Parser11ClosureType*)NrxRetain(((NrM2x4Nira6Parser11ClosureType*)(Nr_t))));
             NrxRelease(Nr_resR);
             NrxRelease(Nr_nr);
             NrrrAM2x4Nira6Parser4Type(Nr_ps);
             NrxRelease(Nr_scope);
             NrxRelease(Nr_t);
-            return ((NrM2x4Nira6Parser4Type*)Nry__rc_t4031);
+            return ((NrM2x4Nira6Parser4Type*)Nry__rc_t4035);
         }
-        NrM2x4Nira6Parser11ClosureType* Nry__rc_t4032 = NrnM2x4Nira6Parser11ClosureType(Nr_ps, Nr_resR);
+        NrM2x4Nira6Parser11ClosureType* Nry__rc_t4036 = NrnM2x4Nira6Parser11ClosureType(Nr_ps, Nr_resR);
         NrxRelease(Nr_resR);
         NrxRelease(Nr_nr);
         NrrrAM2x4Nira6Parser4Type(Nr_ps);
         NrxRelease(Nr_scope);
         NrxRelease(Nr_t);
-        return ((NrM2x4Nira6Parser4Type*)Nry__rc_t4032);
+        return ((NrM2x4Nira6Parser4Type*)Nry__rc_t4036);
     }
     if ((Nr_t != NULL && NrxIsSubclass(((NrxObject*)Nr_t)->type_info, &Nrti_NrM2x4Nira6Parser9UnionType))) {
         NrAM2x4Nira6Parser4Type Nr_flat = ((NrAM2x4Nira6Parser4Type){ .heap = NULL });
-        NrAM2x4Nira6Parser4Type Nry__rc_t4033 = NrraAM2x4Nira6Parser4Type(((NrM2x4Nira6Parser9UnionType*)((NrM2x4Nira6Parser9UnionType*)(Nr_t)))->Nr_members);
-        NrAM2x4Nira6Parser4Type NryTmp938 = Nry__rc_t4033;
+        NrAM2x4Nira6Parser4Type Nry__rc_t4037 = NrraAM2x4Nira6Parser4Type(((NrM2x4Nira6Parser9UnionType*)((NrM2x4Nira6Parser9UnionType*)(Nr_t)))->Nr_members);
+        NrAM2x4Nira6Parser4Type NryTmp938 = Nry__rc_t4037;
         Nr_Int NryTmp939 = NrAM2x4Nira6Parser4Type_count(NryTmp938);
         for (Nr_Int NryTmp940 = 0; NryTmp940 < NryTmp939; NryTmp940++) {
             NrM2x4Nira6Parser4Type* Nr_m = ((NrM2x4Nira6Parser4Type*)NrxRetain(NryTmp938.heap->items[NryTmp940]));
             NrM2x4Nira6Parser4Type* Nr_cm = NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_m, Nr_scope);
             NrM2x4Nira6Parser4Type* Nr_mem = ((Nr_cm != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_cm)))) : ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_m)))));
             if ((Nr_mem != NULL && NrxIsSubclass(((NrxObject*)Nr_mem)->type_info, &Nrti_NrM2x4Nira6Parser9UnionType))) {
-                NrAM2x4Nira6Parser4Type Nry__rc_t4034 = NrraAM2x4Nira6Parser4Type(((NrM2x4Nira6Parser9UnionType*)((NrM2x4Nira6Parser9UnionType*)(Nr_mem)))->Nr_members);
-                NrAM2x4Nira6Parser4Type NryTmp941 = Nry__rc_t4034;
+                NrAM2x4Nira6Parser4Type Nry__rc_t4038 = NrraAM2x4Nira6Parser4Type(((NrM2x4Nira6Parser9UnionType*)((NrM2x4Nira6Parser9UnionType*)(Nr_mem)))->Nr_members);
+                NrAM2x4Nira6Parser4Type NryTmp941 = Nry__rc_t4038;
                 Nr_Int NryTmp942 = NrAM2x4Nira6Parser4Type_count(NryTmp941);
                 for (Nr_Int NryTmp943 = 0; NryTmp943 < NryTmp942; NryTmp943++) {
                     NrM2x4Nira6Parser4Type* Nr_sub = ((NrM2x4Nira6Parser4Type*)NrxRetain(NryTmp941.heap->items[NryTmp943]));
                     NrAM2x4Nira6Parser4Type_append(NrAM2x4Nira6Parser4Type_uniq(&(Nr_flat)), Nr_sub);
                     NrxRelease(Nr_sub);
                 }
-                NrrrAM2x4Nira6Parser4Type(Nry__rc_t4034);
+                NrrrAM2x4Nira6Parser4Type(Nry__rc_t4038);
             } else {
                 NrAM2x4Nira6Parser4Type_append(NrAM2x4Nira6Parser4Type_uniq(&(Nr_flat)), Nr_mem);
             }
@@ -55990,16 +55425,16 @@ NrM2x4Nira6Parser4Type* NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType(NrM2x4
             NrxRelease(Nr_cm);
             NrxRelease(Nr_m);
         }
-        NrrrAM2x4Nira6Parser4Type(Nry__rc_t4033);
+        NrrrAM2x4Nira6Parser4Type(Nry__rc_t4037);
         NrAM2x4Nira6Parser4Type Nr_dedup = ((NrAM2x4Nira6Parser4Type){ .heap = NULL });
-        NrAM2x4Nira6Parser4Type Nry__rc_t4035 = NrraAM2x4Nira6Parser4Type(Nr_flat);
-        NrAM2x4Nira6Parser4Type NryTmp944 = Nry__rc_t4035;
+        NrAM2x4Nira6Parser4Type Nry__rc_t4039 = NrraAM2x4Nira6Parser4Type(Nr_flat);
+        NrAM2x4Nira6Parser4Type NryTmp944 = Nry__rc_t4039;
         Nr_Int NryTmp945 = NrAM2x4Nira6Parser4Type_count(NryTmp944);
         for (Nr_Int NryTmp946 = 0; NryTmp946 < NryTmp945; NryTmp946++) {
             NrM2x4Nira6Parser4Type* Nr_m = ((NrM2x4Nira6Parser4Type*)NrxRetain(NryTmp944.heap->items[NryTmp946]));
             Nr_Bool Nr_dup = 0;
-            NrAM2x4Nira6Parser4Type Nry__rc_t4036 = NrraAM2x4Nira6Parser4Type(Nr_dedup);
-            NrAM2x4Nira6Parser4Type NryTmp947 = Nry__rc_t4036;
+            NrAM2x4Nira6Parser4Type Nry__rc_t4040 = NrraAM2x4Nira6Parser4Type(Nr_dedup);
+            NrAM2x4Nira6Parser4Type NryTmp947 = Nry__rc_t4040;
             Nr_Int NryTmp948 = NrAM2x4Nira6Parser4Type_count(NryTmp947);
             for (Nr_Int NryTmp949 = 0; NryTmp949 < NryTmp948; NryTmp949++) {
                 NrM2x4Nira6Parser4Type* Nr_existing = ((NrM2x4Nira6Parser4Type*)NrxRetain(NryTmp947.heap->items[NryTmp949]));
@@ -56010,50 +55445,50 @@ NrM2x4Nira6Parser4Type* NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType(NrM2x4
                 }
                 NrxRelease(Nr_existing);
             }
-            NrrrAM2x4Nira6Parser4Type(Nry__rc_t4036);
+            NrrrAM2x4Nira6Parser4Type(Nry__rc_t4040);
             if ((!Nr_dup)) {
                 NrAM2x4Nira6Parser4Type_append(NrAM2x4Nira6Parser4Type_uniq(&(Nr_dedup)), Nr_m);
             }
             NrxRelease(Nr_m);
         }
-        NrrrAM2x4Nira6Parser4Type(Nry__rc_t4035);
+        NrrrAM2x4Nira6Parser4Type(Nry__rc_t4039);
         if ((NrAM2x4Nira6Parser4Type_count(Nr_dedup) == 1LL)) {
-            NrM2x4Nira6Parser4Type* Nry__rc_t4037 = ((NrM2x4Nira6Parser4Type*)NrxRetain(NrAM2x4Nira6Parser4Type_get(Nr_dedup, 0LL)));
+            NrM2x4Nira6Parser4Type* Nry__rc_t4041 = ((NrM2x4Nira6Parser4Type*)NrxRetain(NrAM2x4Nira6Parser4Type_get(Nr_dedup, 0LL)));
             NrrrAM2x4Nira6Parser4Type(Nr_dedup);
             NrrrAM2x4Nira6Parser4Type(Nr_flat);
             NrxRelease(Nr_scope);
             NrxRelease(Nr_t);
-            return Nry__rc_t4037;
+            return Nry__rc_t4041;
         }
         Nr_Int Nr_i = 0LL;
         while ((Nr_i < NrAM2x4Nira6Parser4Type_count(Nr_dedup))) {
             Nr_Int Nr_j = (Nr_i + 1LL);
             while ((Nr_j < NrAM2x4Nira6Parser4Type_count(Nr_dedup))) {
-                Nr_String Nry__rc_t4038 = NrM2x4Nira6Parser12typeToString(NrAM2x4Nira6Parser4Type_get(Nr_dedup, Nr_j));
-                Nr_String Nry__rc_t4039 = NrM2x4Nira6Parser12typeToString(NrAM2x4Nira6Parser4Type_get(Nr_dedup, Nr_i));
-                if ((NrxStringCompare(Nry__rc_t4038, Nry__rc_t4039) < 0LL)) {
+                Nr_String Nry__rc_t4042 = NrM2x4Nira6Parser12typeToString(NrAM2x4Nira6Parser4Type_get(Nr_dedup, Nr_j));
+                Nr_String Nry__rc_t4043 = NrM2x4Nira6Parser12typeToString(NrAM2x4Nira6Parser4Type_get(Nr_dedup, Nr_i));
+                if ((NrxStringCompare(Nry__rc_t4042, Nry__rc_t4043) < 0LL)) {
                     NrM2x4Nira6Parser4Type* Nr_tmp = ((NrM2x4Nira6Parser4Type*)NrxRetain(NrAM2x4Nira6Parser4Type_get(Nr_dedup, Nr_i)));
                     NrAM2x4Nira6Parser4Type_set(NrAM2x4Nira6Parser4Type_uniq(&(Nr_dedup)), Nr_i, ((NrM2x4Nira6Parser4Type*)NrxRetain(NrAM2x4Nira6Parser4Type_get(Nr_dedup, Nr_j))));
                     NrAM2x4Nira6Parser4Type_set(NrAM2x4Nira6Parser4Type_uniq(&(Nr_dedup)), Nr_j, ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_tmp)));
                     NrxRelease(Nr_tmp);
                 }
-                Nrrr6String(Nry__rc_t4039);
-                Nrrr6String(Nry__rc_t4038);
+                Nrrr6String(Nry__rc_t4043);
+                Nrrr6String(Nry__rc_t4042);
                 Nr_j = (Nr_j + 1LL);
             }
             Nr_i = (Nr_i + 1LL);
         }
-        NrM2x4Nira6Parser9UnionType* Nry__rc_t4040 = NrnM2x4Nira6Parser9UnionType(Nr_dedup);
+        NrM2x4Nira6Parser9UnionType* Nry__rc_t4044 = NrnM2x4Nira6Parser9UnionType(Nr_dedup);
         NrrrAM2x4Nira6Parser4Type(Nr_dedup);
         NrrrAM2x4Nira6Parser4Type(Nr_flat);
         NrxRelease(Nr_scope);
         NrxRelease(Nr_t);
-        return ((NrM2x4Nira6Parser4Type*)Nry__rc_t4040);
+        return ((NrM2x4Nira6Parser4Type*)Nry__rc_t4044);
     }
-    NrM2x4Nira6Parser4Type* Nry__rc_t4041 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_t));
+    NrM2x4Nira6Parser4Type* Nry__rc_t4045 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_t));
     NrxRelease(Nr_scope);
     NrxRelease(Nr_t);
-    return Nry__rc_t4041;
+    return Nry__rc_t4045;
 }
 
 Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_typeEquals(NrM2x4Nira8Analyzer10TypeSystem* Nr_self, NrM2x4Nira6Parser4Type* Nr_a, NrM2x4Nira6Parser4Type* Nr_b) {
@@ -56086,20 +55521,20 @@ Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_typeEquals(NrM2x4Nira8Analyzer10TypeSys
         return 0;
     }
     if (((Nr_ca != NULL && NrxIsSubclass(((NrxObject*)Nr_ca)->type_info, &Nrti_NrM2x4Nira6Parser8UnitType)) && (Nr_cb != NULL && NrxIsSubclass(((NrxObject*)Nr_cb)->type_info, &Nrti_NrM2x4Nira6Parser8UnitType)))) {
-        Nr_Bool Nry__rc_t4042 = NrxStringEq(((NrM2x4Nira6Parser8UnitType*)((NrM2x4Nira6Parser8UnitType*)(Nr_ca)))->Nr_symbol, ((NrM2x4Nira6Parser8UnitType*)((NrM2x4Nira6Parser8UnitType*)(Nr_cb)))->Nr_symbol);
+        Nr_Bool Nry__rc_t4046 = NrxStringEq(((NrM2x4Nira6Parser8UnitType*)((NrM2x4Nira6Parser8UnitType*)(Nr_ca)))->Nr_symbol, ((NrM2x4Nira6Parser8UnitType*)((NrM2x4Nira6Parser8UnitType*)(Nr_cb)))->Nr_symbol);
         NrxRelease(Nr_cb);
         NrxRelease(Nr_ca);
         NrxRelease(Nr_b);
         NrxRelease(Nr_a);
-        return Nry__rc_t4042;
+        return Nry__rc_t4046;
     }
     if (((Nr_ca != NULL && NrxIsSubclass(((NrxObject*)Nr_ca)->type_info, &Nrti_NrM2x4Nira6Parser10MemberType)) && (Nr_cb != NULL && NrxIsSubclass(((NrxObject*)Nr_cb)->type_info, &Nrti_NrM2x4Nira6Parser10MemberType)))) {
-        Nr_Bool Nry__rc_t4043 = (NrxStringEq(((NrM2x4Nira6Parser10MemberType*)((NrM2x4Nira6Parser10MemberType*)(Nr_ca)))->Nr_member, ((NrM2x4Nira6Parser10MemberType*)((NrM2x4Nira6Parser10MemberType*)(Nr_cb)))->Nr_member) && NrmM2x4Nira8Analyzer10TypeSystem_typeEquals((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser10MemberType*)((NrM2x4Nira6Parser10MemberType*)(Nr_ca)))->Nr_baseType, ((NrM2x4Nira6Parser10MemberType*)((NrM2x4Nira6Parser10MemberType*)(Nr_cb)))->Nr_baseType));
+        Nr_Bool Nry__rc_t4047 = (NrxStringEq(((NrM2x4Nira6Parser10MemberType*)((NrM2x4Nira6Parser10MemberType*)(Nr_ca)))->Nr_member, ((NrM2x4Nira6Parser10MemberType*)((NrM2x4Nira6Parser10MemberType*)(Nr_cb)))->Nr_member) && NrmM2x4Nira8Analyzer10TypeSystem_typeEquals((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser10MemberType*)((NrM2x4Nira6Parser10MemberType*)(Nr_ca)))->Nr_baseType, ((NrM2x4Nira6Parser10MemberType*)((NrM2x4Nira6Parser10MemberType*)(Nr_cb)))->Nr_baseType));
         NrxRelease(Nr_cb);
         NrxRelease(Nr_ca);
         NrxRelease(Nr_b);
         NrxRelease(Nr_a);
-        return Nry__rc_t4043;
+        return Nry__rc_t4047;
     }
     if (((Nr_ca != NULL && NrxIsSubclass(((NrxObject*)Nr_ca)->type_info, &Nrti_NrM2x4Nira6Parser11GenericType)) && (Nr_cb != NULL && NrxIsSubclass(((NrxObject*)Nr_cb)->type_info, &Nrti_NrM2x4Nira6Parser11GenericType)))) {
         if (((!NrmM2x4Nira8Analyzer10TypeSystem_typeEquals((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_ca)))->Nr_baseType, ((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_cb)))->Nr_baseType)) || (NrAM2x4Nira6Parser4Type_count(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_ca)))->Nr_args) != NrAM2x4Nira6Parser4Type_count(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_cb)))->Nr_args)))) {
@@ -56127,36 +55562,36 @@ Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_typeEquals(NrM2x4Nira8Analyzer10TypeSys
         return 1;
     }
     if (((Nr_ca != NULL && NrxIsSubclass(((NrxObject*)Nr_ca)->type_info, &Nrti_NrM2x4Nira6Parser12OptionalType)) && (Nr_cb != NULL && NrxIsSubclass(((NrxObject*)Nr_cb)->type_info, &Nrti_NrM2x4Nira6Parser12OptionalType)))) {
-        Nr_Bool Nry__rc_t4044 = NrmM2x4Nira8Analyzer10TypeSystem_typeEquals((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser12OptionalType*)((NrM2x4Nira6Parser12OptionalType*)(Nr_ca)))->Nr_inner, ((NrM2x4Nira6Parser12OptionalType*)((NrM2x4Nira6Parser12OptionalType*)(Nr_cb)))->Nr_inner);
+        Nr_Bool Nry__rc_t4048 = NrmM2x4Nira8Analyzer10TypeSystem_typeEquals((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser12OptionalType*)((NrM2x4Nira6Parser12OptionalType*)(Nr_ca)))->Nr_inner, ((NrM2x4Nira6Parser12OptionalType*)((NrM2x4Nira6Parser12OptionalType*)(Nr_cb)))->Nr_inner);
         NrxRelease(Nr_cb);
         NrxRelease(Nr_ca);
         NrxRelease(Nr_b);
         NrxRelease(Nr_a);
-        return Nry__rc_t4044;
+        return Nry__rc_t4048;
     }
     if (((Nr_ca != NULL && NrxIsSubclass(((NrxObject*)Nr_ca)->type_info, &Nrti_NrM2x4Nira6Parser9ErrorType)) && (Nr_cb != NULL && NrxIsSubclass(((NrxObject*)Nr_cb)->type_info, &Nrti_NrM2x4Nira6Parser9ErrorType)))) {
-        Nr_Bool Nry__rc_t4045 = NrmM2x4Nira8Analyzer10TypeSystem_typeEquals((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser9ErrorType*)((NrM2x4Nira6Parser9ErrorType*)(Nr_ca)))->Nr_inner, ((NrM2x4Nira6Parser9ErrorType*)((NrM2x4Nira6Parser9ErrorType*)(Nr_cb)))->Nr_inner);
+        Nr_Bool Nry__rc_t4049 = NrmM2x4Nira8Analyzer10TypeSystem_typeEquals((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser9ErrorType*)((NrM2x4Nira6Parser9ErrorType*)(Nr_ca)))->Nr_inner, ((NrM2x4Nira6Parser9ErrorType*)((NrM2x4Nira6Parser9ErrorType*)(Nr_cb)))->Nr_inner);
         NrxRelease(Nr_cb);
         NrxRelease(Nr_ca);
         NrxRelease(Nr_b);
         NrxRelease(Nr_a);
-        return Nry__rc_t4045;
+        return Nry__rc_t4049;
     }
     if (((Nr_ca != NULL && NrxIsSubclass(((NrxObject*)Nr_ca)->type_info, &Nrti_NrM2x4Nira6Parser9ArrayType)) && (Nr_cb != NULL && NrxIsSubclass(((NrxObject*)Nr_cb)->type_info, &Nrti_NrM2x4Nira6Parser9ArrayType)))) {
-        Nr_Bool Nry__rc_t4046 = NrmM2x4Nira8Analyzer10TypeSystem_typeEquals((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser9ArrayType*)((NrM2x4Nira6Parser9ArrayType*)(Nr_ca)))->Nr_element, ((NrM2x4Nira6Parser9ArrayType*)((NrM2x4Nira6Parser9ArrayType*)(Nr_cb)))->Nr_element);
+        Nr_Bool Nry__rc_t4050 = NrmM2x4Nira8Analyzer10TypeSystem_typeEquals((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser9ArrayType*)((NrM2x4Nira6Parser9ArrayType*)(Nr_ca)))->Nr_element, ((NrM2x4Nira6Parser9ArrayType*)((NrM2x4Nira6Parser9ArrayType*)(Nr_cb)))->Nr_element);
         NrxRelease(Nr_cb);
         NrxRelease(Nr_ca);
         NrxRelease(Nr_b);
         NrxRelease(Nr_a);
-        return Nry__rc_t4046;
+        return Nry__rc_t4050;
     }
     if (((Nr_ca != NULL && NrxIsSubclass(((NrxObject*)Nr_ca)->type_info, &Nrti_NrM2x4Nira6Parser13HashTableType)) && (Nr_cb != NULL && NrxIsSubclass(((NrxObject*)Nr_cb)->type_info, &Nrti_NrM2x4Nira6Parser13HashTableType)))) {
-        Nr_Bool Nry__rc_t4047 = (NrmM2x4Nira8Analyzer10TypeSystem_typeEquals((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser13HashTableType*)((NrM2x4Nira6Parser13HashTableType*)(Nr_ca)))->Nr_key, ((NrM2x4Nira6Parser13HashTableType*)((NrM2x4Nira6Parser13HashTableType*)(Nr_cb)))->Nr_key) && NrmM2x4Nira8Analyzer10TypeSystem_typeEquals((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser13HashTableType*)((NrM2x4Nira6Parser13HashTableType*)(Nr_ca)))->Nr_value, ((NrM2x4Nira6Parser13HashTableType*)((NrM2x4Nira6Parser13HashTableType*)(Nr_cb)))->Nr_value));
+        Nr_Bool Nry__rc_t4051 = (NrmM2x4Nira8Analyzer10TypeSystem_typeEquals((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser13HashTableType*)((NrM2x4Nira6Parser13HashTableType*)(Nr_ca)))->Nr_key, ((NrM2x4Nira6Parser13HashTableType*)((NrM2x4Nira6Parser13HashTableType*)(Nr_cb)))->Nr_key) && NrmM2x4Nira8Analyzer10TypeSystem_typeEquals((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser13HashTableType*)((NrM2x4Nira6Parser13HashTableType*)(Nr_ca)))->Nr_value, ((NrM2x4Nira6Parser13HashTableType*)((NrM2x4Nira6Parser13HashTableType*)(Nr_cb)))->Nr_value));
         NrxRelease(Nr_cb);
         NrxRelease(Nr_ca);
         NrxRelease(Nr_b);
         NrxRelease(Nr_a);
-        return Nry__rc_t4047;
+        return Nry__rc_t4051;
     }
     if (((Nr_ca != NULL && NrxIsSubclass(((NrxObject*)Nr_ca)->type_info, &Nrti_NrM2x4Nira6Parser9TupleType)) && (Nr_cb != NULL && NrxIsSubclass(((NrxObject*)Nr_cb)->type_info, &Nrti_NrM2x4Nira6Parser9TupleType)))) {
         if ((NrAM2x4Nira6Parser16TupleTypeElement_count(((NrM2x4Nira6Parser9TupleType*)((NrM2x4Nira6Parser9TupleType*)(Nr_ca)))->Nr_elements) != NrAM2x4Nira6Parser16TupleTypeElement_count(((NrM2x4Nira6Parser9TupleType*)((NrM2x4Nira6Parser9TupleType*)(Nr_cb)))->Nr_elements))) {
@@ -56209,20 +55644,20 @@ Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_typeEquals(NrM2x4Nira8Analyzer10TypeSys
             }
             Nr_i = (Nr_i + 1LL);
         }
-        Nr_Bool Nry__rc_t4048 = NrmM2x4Nira8Analyzer10TypeSystem_typeEquals((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser11ClosureType*)((NrM2x4Nira6Parser11ClosureType*)(Nr_ca)))->Nr_returnType, ((NrM2x4Nira6Parser11ClosureType*)((NrM2x4Nira6Parser11ClosureType*)(Nr_cb)))->Nr_returnType);
+        Nr_Bool Nry__rc_t4052 = NrmM2x4Nira8Analyzer10TypeSystem_typeEquals((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser11ClosureType*)((NrM2x4Nira6Parser11ClosureType*)(Nr_ca)))->Nr_returnType, ((NrM2x4Nira6Parser11ClosureType*)((NrM2x4Nira6Parser11ClosureType*)(Nr_cb)))->Nr_returnType);
         NrxRelease(Nr_cb);
         NrxRelease(Nr_ca);
         NrxRelease(Nr_b);
         NrxRelease(Nr_a);
-        return Nry__rc_t4048;
+        return Nry__rc_t4052;
     }
     if (((Nr_ca != NULL && NrxIsSubclass(((NrxObject*)Nr_ca)->type_info, &Nrti_NrM2x4Nira6Parser12ConstIntType)) && (Nr_cb != NULL && NrxIsSubclass(((NrxObject*)Nr_cb)->type_info, &Nrti_NrM2x4Nira6Parser12ConstIntType)))) {
-        Nr_Bool Nry__rc_t4049 = (((NrM2x4Nira6Parser12ConstIntType*)((NrM2x4Nira6Parser12ConstIntType*)(Nr_ca)))->Nr_value == ((NrM2x4Nira6Parser12ConstIntType*)((NrM2x4Nira6Parser12ConstIntType*)(Nr_cb)))->Nr_value);
+        Nr_Bool Nry__rc_t4053 = (((NrM2x4Nira6Parser12ConstIntType*)((NrM2x4Nira6Parser12ConstIntType*)(Nr_ca)))->Nr_value == ((NrM2x4Nira6Parser12ConstIntType*)((NrM2x4Nira6Parser12ConstIntType*)(Nr_cb)))->Nr_value);
         NrxRelease(Nr_cb);
         NrxRelease(Nr_ca);
         NrxRelease(Nr_b);
         NrxRelease(Nr_a);
-        return Nry__rc_t4049;
+        return Nry__rc_t4053;
     }
     if (((Nr_ca != NULL && NrxIsSubclass(((NrxObject*)Nr_ca)->type_info, &Nrti_NrM2x4Nira6Parser9UnionType)) && (Nr_cb != NULL && NrxIsSubclass(((NrxObject*)Nr_cb)->type_info, &Nrti_NrM2x4Nira6Parser9UnionType)))) {
         if ((NrAM2x4Nira6Parser4Type_count(((NrM2x4Nira6Parser9UnionType*)((NrM2x4Nira6Parser9UnionType*)(Nr_ca)))->Nr_members) != NrAM2x4Nira6Parser4Type_count(((NrM2x4Nira6Parser9UnionType*)((NrM2x4Nira6Parser9UnionType*)(Nr_cb)))->Nr_members))) {
@@ -56273,20 +55708,20 @@ Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isIntegerType(NrM2x4Nira8Analyzer10Type
     }
     if ((Nr_c != NULL && NrxIsSubclass(((NrxObject*)Nr_c)->type_info, &Nrti_NrM2x4Nira6Parser8UnitType))) {
         Nr_String Nr_s = Nrra6String(((NrM2x4Nira6Parser8UnitType*)((NrM2x4Nira6Parser8UnitType*)(Nr_c)))->Nr_symbol);
-        Nr_Bool Nry__rc_t4050 = (((((((((NrxStringEq(Nr_s, NrxConstString("Int", 3ULL)) || NrxStringEq(Nr_s, NrxConstString("Int8", 4ULL))) || NrxStringEq(Nr_s, NrxConstString("Int16", 5ULL))) || NrxStringEq(Nr_s, NrxConstString("Int32", 5ULL))) || NrxStringEq(Nr_s, NrxConstString("Int64", 5ULL))) || NrxStringEq(Nr_s, NrxConstString("UInt8", 5ULL))) || NrxStringEq(Nr_s, NrxConstString("UInt16", 6ULL))) || NrxStringEq(Nr_s, NrxConstString("UInt32", 6ULL))) || NrxStringEq(Nr_s, NrxConstString("UInt64", 6ULL))) || NrxStringEq(Nr_s, NrxConstString("Byte", 4ULL)));
+        Nr_Bool Nry__rc_t4054 = (((((((((NrxStringEq(Nr_s, NrxConstString("Int", 3ULL)) || NrxStringEq(Nr_s, NrxConstString("Int8", 4ULL))) || NrxStringEq(Nr_s, NrxConstString("Int16", 5ULL))) || NrxStringEq(Nr_s, NrxConstString("Int32", 5ULL))) || NrxStringEq(Nr_s, NrxConstString("Int64", 5ULL))) || NrxStringEq(Nr_s, NrxConstString("UInt8", 5ULL))) || NrxStringEq(Nr_s, NrxConstString("UInt16", 6ULL))) || NrxStringEq(Nr_s, NrxConstString("UInt32", 6ULL))) || NrxStringEq(Nr_s, NrxConstString("UInt64", 6ULL))) || NrxStringEq(Nr_s, NrxConstString("Byte", 4ULL)));
         Nrrr6String(Nr_s);
         NrxRelease(Nr_c);
         NrxRelease(Nr_t);
-        return Nry__rc_t4050;
+        return Nry__rc_t4054;
     }
     if ((Nr_c != NULL && NrxIsSubclass(((NrxObject*)Nr_c)->type_info, &Nrti_NrM2x4Nira6Parser10MemberType))) {
         if (((((NrM2x4Nira6Parser10MemberType*)((NrM2x4Nira6Parser10MemberType*)(Nr_c)))->Nr_baseType != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira6Parser10MemberType*)((NrM2x4Nira6Parser10MemberType*)(Nr_c)))->Nr_baseType)->type_info, &Nrti_NrM2x4Nira6Parser8UnitType)) && NrxStringEq(((NrM2x4Nira6Parser8UnitType*)((NrM2x4Nira6Parser8UnitType*)(((NrM2x4Nira6Parser10MemberType*)((NrM2x4Nira6Parser10MemberType*)(Nr_c)))->Nr_baseType)))->Nr_symbol, NrxConstString("C", 1ULL)))) {
             Nr_String Nr_m = Nrra6String(((NrM2x4Nira6Parser10MemberType*)((NrM2x4Nira6Parser10MemberType*)(Nr_c)))->Nr_member);
-            Nr_Bool Nry__rc_t4051 = (((((((((((NrxStringEq(Nr_m, NrxConstString("Char", 4ULL)) || NrxStringEq(Nr_m, NrxConstString("Short", 5ULL))) || NrxStringEq(Nr_m, NrxConstString("Int", 3ULL))) || NrxStringEq(Nr_m, NrxConstString("Long", 4ULL))) || NrxStringEq(Nr_m, NrxConstString("LongLong", 8ULL))) || NrxStringEq(Nr_m, NrxConstString("UChar", 5ULL))) || NrxStringEq(Nr_m, NrxConstString("UShort", 6ULL))) || NrxStringEq(Nr_m, NrxConstString("UInt", 4ULL))) || NrxStringEq(Nr_m, NrxConstString("ULong", 5ULL))) || NrxStringEq(Nr_m, NrxConstString("ULongLong", 9ULL))) || NrxStringEq(Nr_m, NrxConstString("Size", 4ULL))) || NrxStringEq(Nr_m, NrxConstString("PointerDiff", 11ULL)));
+            Nr_Bool Nry__rc_t4055 = (((((((((((NrxStringEq(Nr_m, NrxConstString("Char", 4ULL)) || NrxStringEq(Nr_m, NrxConstString("Short", 5ULL))) || NrxStringEq(Nr_m, NrxConstString("Int", 3ULL))) || NrxStringEq(Nr_m, NrxConstString("Long", 4ULL))) || NrxStringEq(Nr_m, NrxConstString("LongLong", 8ULL))) || NrxStringEq(Nr_m, NrxConstString("UChar", 5ULL))) || NrxStringEq(Nr_m, NrxConstString("UShort", 6ULL))) || NrxStringEq(Nr_m, NrxConstString("UInt", 4ULL))) || NrxStringEq(Nr_m, NrxConstString("ULong", 5ULL))) || NrxStringEq(Nr_m, NrxConstString("ULongLong", 9ULL))) || NrxStringEq(Nr_m, NrxConstString("Size", 4ULL))) || NrxStringEq(Nr_m, NrxConstString("PointerDiff", 11ULL)));
             Nrrr6String(Nr_m);
             NrxRelease(Nr_c);
             NrxRelease(Nr_t);
-            return Nry__rc_t4051;
+            return Nry__rc_t4055;
         }
     }
     NrxRelease(Nr_c);
@@ -56304,20 +55739,20 @@ Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isFloatType(NrM2x4Nira8Analyzer10TypeSy
     }
     if ((Nr_c != NULL && NrxIsSubclass(((NrxObject*)Nr_c)->type_info, &Nrti_NrM2x4Nira6Parser8UnitType))) {
         Nr_String Nr_s = Nrra6String(((NrM2x4Nira6Parser8UnitType*)((NrM2x4Nira6Parser8UnitType*)(Nr_c)))->Nr_symbol);
-        Nr_Bool Nry__rc_t4052 = ((NrxStringEq(Nr_s, NrxConstString("Float", 5ULL)) || NrxStringEq(Nr_s, NrxConstString("Float32", 7ULL))) || NrxStringEq(Nr_s, NrxConstString("Float64", 7ULL)));
+        Nr_Bool Nry__rc_t4056 = ((NrxStringEq(Nr_s, NrxConstString("Float", 5ULL)) || NrxStringEq(Nr_s, NrxConstString("Float32", 7ULL))) || NrxStringEq(Nr_s, NrxConstString("Float64", 7ULL)));
         Nrrr6String(Nr_s);
         NrxRelease(Nr_c);
         NrxRelease(Nr_t);
-        return Nry__rc_t4052;
+        return Nry__rc_t4056;
     }
     if ((Nr_c != NULL && NrxIsSubclass(((NrxObject*)Nr_c)->type_info, &Nrti_NrM2x4Nira6Parser10MemberType))) {
         if (((((NrM2x4Nira6Parser10MemberType*)((NrM2x4Nira6Parser10MemberType*)(Nr_c)))->Nr_baseType != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira6Parser10MemberType*)((NrM2x4Nira6Parser10MemberType*)(Nr_c)))->Nr_baseType)->type_info, &Nrti_NrM2x4Nira6Parser8UnitType)) && NrxStringEq(((NrM2x4Nira6Parser8UnitType*)((NrM2x4Nira6Parser8UnitType*)(((NrM2x4Nira6Parser10MemberType*)((NrM2x4Nira6Parser10MemberType*)(Nr_c)))->Nr_baseType)))->Nr_symbol, NrxConstString("C", 1ULL)))) {
             Nr_String Nr_m = Nrra6String(((NrM2x4Nira6Parser10MemberType*)((NrM2x4Nira6Parser10MemberType*)(Nr_c)))->Nr_member);
-            Nr_Bool Nry__rc_t4053 = ((NrxStringEq(Nr_m, NrxConstString("Float", 5ULL)) || NrxStringEq(Nr_m, NrxConstString("Double", 6ULL))) || NrxStringEq(Nr_m, NrxConstString("LongDouble", 10ULL)));
+            Nr_Bool Nry__rc_t4057 = ((NrxStringEq(Nr_m, NrxConstString("Float", 5ULL)) || NrxStringEq(Nr_m, NrxConstString("Double", 6ULL))) || NrxStringEq(Nr_m, NrxConstString("LongDouble", 10ULL)));
             Nrrr6String(Nr_m);
             NrxRelease(Nr_c);
             NrxRelease(Nr_t);
-            return Nry__rc_t4053;
+            return Nry__rc_t4057;
         }
     }
     NrxRelease(Nr_c);
@@ -56327,9 +55762,9 @@ Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isFloatType(NrM2x4Nira8Analyzer10TypeSy
 
 Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isNumericType(NrM2x4Nira8Analyzer10TypeSystem* Nr_self, NrM2x4Nira6Parser4Type* Nr_t) {
     Nr_t = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_t));
-    Nr_Bool Nry__rc_t4054 = (NrmM2x4Nira8Analyzer10TypeSystem_isIntegerType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_t) || NrmM2x4Nira8Analyzer10TypeSystem_isFloatType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_t));
+    Nr_Bool Nry__rc_t4058 = (NrmM2x4Nira8Analyzer10TypeSystem_isIntegerType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_t) || NrmM2x4Nira8Analyzer10TypeSystem_isFloatType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_t));
     NrxRelease(Nr_t);
-    return Nry__rc_t4054;
+    return Nry__rc_t4058;
 }
 
 Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isVoidType(NrM2x4Nira8Analyzer10TypeSystem* Nr_self, NrM2x4Nira6Parser4Type* Nr_t) {
@@ -56340,10 +55775,10 @@ Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isVoidType(NrM2x4Nira8Analyzer10TypeSys
     }
     NrM2x4Nira6Parser4Type* Nr_c = NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_t, NULL);
     if (((Nr_c != NULL) && (Nr_c != NULL && NrxIsSubclass(((NrxObject*)Nr_c)->type_info, &Nrti_NrM2x4Nira6Parser8UnitType)))) {
-        Nr_Bool Nry__rc_t4055 = NrxStringEq(((NrM2x4Nira6Parser8UnitType*)(((NrM2x4Nira6Parser8UnitType*)(Nr_c))))->Nr_symbol, NrxConstString("Void", 4ULL));
+        Nr_Bool Nry__rc_t4059 = NrxStringEq(((NrM2x4Nira6Parser8UnitType*)(((NrM2x4Nira6Parser8UnitType*)(Nr_c))))->Nr_symbol, NrxConstString("Void", 4ULL));
         NrxRelease(Nr_c);
         NrxRelease(Nr_t);
-        return Nry__rc_t4055;
+        return Nry__rc_t4059;
     }
     NrxRelease(Nr_c);
     NrxRelease(Nr_t);
@@ -56353,10 +55788,10 @@ Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isVoidType(NrM2x4Nira8Analyzer10TypeSys
 Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isOptionalType(NrM2x4Nira8Analyzer10TypeSystem* Nr_self, NrM2x4Nira6Parser4Type* Nr_t) {
     Nr_t = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_t));
     NrM2x4Nira6Parser4Type* Nr_c = NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_t, NULL);
-    Nr_Bool Nry__rc_t4056 = ((Nr_c != NULL) && (Nr_c != NULL && NrxIsSubclass(((NrxObject*)Nr_c)->type_info, &Nrti_NrM2x4Nira6Parser12OptionalType)));
+    Nr_Bool Nry__rc_t4060 = ((Nr_c != NULL) && (Nr_c != NULL && NrxIsSubclass(((NrxObject*)Nr_c)->type_info, &Nrti_NrM2x4Nira6Parser12OptionalType)));
     NrxRelease(Nr_c);
     NrxRelease(Nr_t);
-    return Nry__rc_t4056;
+    return Nry__rc_t4060;
 }
 
 Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isWeakRefType(NrM2x4Nira8Analyzer10TypeSystem* Nr_self, NrM2x4Nira6Parser4Type* Nr_t) {
@@ -56383,57 +55818,57 @@ NrM2x4Nira6Parser4Type* NrmM2x4Nira8Analyzer10TypeSystem_unwrapWeakRef(NrM2x4Nir
     if (((Nr_c != NULL) && (Nr_c != NULL && NrxIsSubclass(((NrxObject*)Nr_c)->type_info, &Nrti_NrM2x4Nira6Parser11GenericType)))) {
         NrM2x4Nira6Parser11GenericType* Nr_gt = ((NrM2x4Nira6Parser11GenericType*)NrxRetain(((NrM2x4Nira6Parser11GenericType*)(Nr_c))));
         if ((((((NrM2x4Nira6Parser11GenericType*)Nr_gt)->Nr_baseType != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira6Parser11GenericType*)Nr_gt)->Nr_baseType)->type_info, &Nrti_NrM2x4Nira6Parser8UnitType)) && NrxStringEq(((NrM2x4Nira6Parser8UnitType*)(((NrM2x4Nira6Parser8UnitType*)(((NrM2x4Nira6Parser11GenericType*)Nr_gt)->Nr_baseType))))->Nr_symbol, NrxConstString("WeakRef", 7ULL))) && (NrAM2x4Nira6Parser4Type_count(((NrM2x4Nira6Parser11GenericType*)Nr_gt)->Nr_args) == 1LL))) {
-            NrM2x4Nira6Parser4Type* Nry__rc_t4057 = ((NrM2x4Nira6Parser4Type*)NrxRetain(NrAM2x4Nira6Parser4Type_get(((NrM2x4Nira6Parser11GenericType*)Nr_gt)->Nr_args, 0LL)));
+            NrM2x4Nira6Parser4Type* Nry__rc_t4061 = ((NrM2x4Nira6Parser4Type*)NrxRetain(NrAM2x4Nira6Parser4Type_get(((NrM2x4Nira6Parser11GenericType*)Nr_gt)->Nr_args, 0LL)));
             NrxRelease(Nr_gt);
             NrxRelease(Nr_c);
             NrxRelease(Nr_t);
-            return Nry__rc_t4057;
+            return Nry__rc_t4061;
         }
         NrxRelease(Nr_gt);
     }
-    NrM2x4Nira6Parser4Type* Nry__rc_t4058 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_c));
+    NrM2x4Nira6Parser4Type* Nry__rc_t4062 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_c));
     NrxRelease(Nr_c);
     NrxRelease(Nr_t);
-    return Nry__rc_t4058;
+    return Nry__rc_t4062;
 }
 
 Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isErrorType(NrM2x4Nira8Analyzer10TypeSystem* Nr_self, NrM2x4Nira6Parser4Type* Nr_t) {
     Nr_t = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_t));
     NrM2x4Nira6Parser4Type* Nr_c = NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_t, NULL);
-    Nr_Bool Nry__rc_t4059 = ((Nr_c != NULL) && (Nr_c != NULL && NrxIsSubclass(((NrxObject*)Nr_c)->type_info, &Nrti_NrM2x4Nira6Parser9ErrorType)));
+    Nr_Bool Nry__rc_t4063 = ((Nr_c != NULL) && (Nr_c != NULL && NrxIsSubclass(((NrxObject*)Nr_c)->type_info, &Nrti_NrM2x4Nira6Parser9ErrorType)));
     NrxRelease(Nr_c);
     NrxRelease(Nr_t);
-    return Nry__rc_t4059;
+    return Nry__rc_t4063;
 }
 
 NrM2x4Nira6Parser4Type* NrmM2x4Nira8Analyzer10TypeSystem_unwrapOptional(NrM2x4Nira8Analyzer10TypeSystem* Nr_self, NrM2x4Nira6Parser4Type* Nr_t) {
     Nr_t = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_t));
     NrM2x4Nira6Parser4Type* Nr_c = NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_t, NULL);
     if (((Nr_c != NULL) && (Nr_c != NULL && NrxIsSubclass(((NrxObject*)Nr_c)->type_info, &Nrti_NrM2x4Nira6Parser12OptionalType)))) {
-        NrM2x4Nira6Parser4Type* Nry__rc_t4060 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser12OptionalType*)(((NrM2x4Nira6Parser12OptionalType*)(Nr_c))))->Nr_inner));
+        NrM2x4Nira6Parser4Type* Nry__rc_t4064 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser12OptionalType*)(((NrM2x4Nira6Parser12OptionalType*)(Nr_c))))->Nr_inner));
         NrxRelease(Nr_c);
         NrxRelease(Nr_t);
-        return Nry__rc_t4060;
+        return Nry__rc_t4064;
     }
-    NrM2x4Nira6Parser4Type* Nry__rc_t4061 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_c));
+    NrM2x4Nira6Parser4Type* Nry__rc_t4065 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_c));
     NrxRelease(Nr_c);
     NrxRelease(Nr_t);
-    return Nry__rc_t4061;
+    return Nry__rc_t4065;
 }
 
 NrM2x4Nira6Parser4Type* NrmM2x4Nira8Analyzer10TypeSystem_unwrapError(NrM2x4Nira8Analyzer10TypeSystem* Nr_self, NrM2x4Nira6Parser4Type* Nr_t) {
     Nr_t = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_t));
     NrM2x4Nira6Parser4Type* Nr_c = NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_t, NULL);
     if (((Nr_c != NULL) && (Nr_c != NULL && NrxIsSubclass(((NrxObject*)Nr_c)->type_info, &Nrti_NrM2x4Nira6Parser9ErrorType)))) {
-        NrM2x4Nira6Parser4Type* Nry__rc_t4062 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser9ErrorType*)(((NrM2x4Nira6Parser9ErrorType*)(Nr_c))))->Nr_inner));
+        NrM2x4Nira6Parser4Type* Nry__rc_t4066 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser9ErrorType*)(((NrM2x4Nira6Parser9ErrorType*)(Nr_c))))->Nr_inner));
         NrxRelease(Nr_c);
         NrxRelease(Nr_t);
-        return Nry__rc_t4062;
+        return Nry__rc_t4066;
     }
-    NrM2x4Nira6Parser4Type* Nry__rc_t4063 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_c));
+    NrM2x4Nira6Parser4Type* Nry__rc_t4067 = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_c));
     NrxRelease(Nr_c);
     NrxRelease(Nr_t);
-    return Nry__rc_t4063;
+    return Nry__rc_t4067;
 }
 
 Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isReferenceType(NrM2x4Nira8Analyzer10TypeSystem* Nr_self, NrM2x4Nira6Parser4Type* Nr_t, NrM2x4Nira8Analyzer5Scope* Nr_scope) {
@@ -56458,11 +55893,11 @@ Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isReferenceType(NrM2x4Nira8Analyzer10Ty
         return 1;
     }
     if ((Nr_c != NULL && NrxIsSubclass(((NrxObject*)Nr_c)->type_info, &Nrti_NrM2x4Nira6Parser12OptionalType))) {
-        Nr_Bool Nry__rc_t4064 = NrmM2x4Nira8Analyzer10TypeSystem_isReferenceType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser12OptionalType*)((NrM2x4Nira6Parser12OptionalType*)(Nr_c)))->Nr_inner, Nr_scope);
+        Nr_Bool Nry__rc_t4068 = NrmM2x4Nira8Analyzer10TypeSystem_isReferenceType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser12OptionalType*)((NrM2x4Nira6Parser12OptionalType*)(Nr_c)))->Nr_inner, Nr_scope);
         NrxRelease(Nr_c);
         NrxRelease(Nr_scope);
         NrxRelease(Nr_t);
-        return Nry__rc_t4064;
+        return Nry__rc_t4068;
     }
     if ((Nr_c != NULL && NrxIsSubclass(((NrxObject*)Nr_c)->type_info, &Nrti_NrM2x4Nira6Parser8UnitType))) {
         Nr_String Nr_name = Nrra6String(((NrM2x4Nira6Parser8UnitType*)((NrM2x4Nira6Parser8UnitType*)(Nr_c)))->Nr_symbol);
@@ -56481,22 +55916,22 @@ Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isReferenceType(NrM2x4Nira8Analyzer10Ty
             return 0;
         }
         NrM2x4Nira8Analyzer10SymbolInfo* Nr_sym = NrmM2x4Nira8Analyzer10TypeSystem_resolveTypeSymbol((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser4Type*)((NrM2x4Nira6Parser8UnitType*)(Nr_c))), Nr_scope);
-        Nr_Bool Nry__rc_t4065 = ((Nr_sym != NULL) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_kind == NrM2x4Nira8Analyzer10SymbolKind_class));
+        Nr_Bool Nry__rc_t4069 = ((Nr_sym != NULL) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_kind == NrM2x4Nira8Analyzer10SymbolKind_class));
         NrxRelease(Nr_sym);
         Nrrr6String(Nr_name);
         NrxRelease(Nr_c);
         NrxRelease(Nr_scope);
         NrxRelease(Nr_t);
-        return Nry__rc_t4065;
+        return Nry__rc_t4069;
     }
     if (((Nr_c != NULL && NrxIsSubclass(((NrxObject*)Nr_c)->type_info, &Nrti_NrM2x4Nira6Parser10MemberType)) || (Nr_c != NULL && NrxIsSubclass(((NrxObject*)Nr_c)->type_info, &Nrti_NrM2x4Nira6Parser11GenericType)))) {
         NrM2x4Nira8Analyzer10SymbolInfo* Nr_sym = NrmM2x4Nira8Analyzer10TypeSystem_resolveTypeSymbol((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_c, Nr_scope);
-        Nr_Bool Nry__rc_t4066 = ((Nr_sym != NULL) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_kind == NrM2x4Nira8Analyzer10SymbolKind_class));
+        Nr_Bool Nry__rc_t4070 = ((Nr_sym != NULL) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_kind == NrM2x4Nira8Analyzer10SymbolKind_class));
         NrxRelease(Nr_sym);
         NrxRelease(Nr_c);
         NrxRelease(Nr_scope);
         NrxRelease(Nr_t);
-        return Nry__rc_t4066;
+        return Nry__rc_t4070;
     }
     NrxRelease(Nr_c);
     NrxRelease(Nr_scope);
@@ -56507,10 +55942,10 @@ Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isReferenceType(NrM2x4Nira8Analyzer10Ty
 Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isStrongRefType(NrM2x4Nira8Analyzer10TypeSystem* Nr_self, NrM2x4Nira6Parser4Type* Nr_t, NrM2x4Nira8Analyzer5Scope* Nr_scope) {
     Nr_t = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_t));
     Nr_scope = ((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_scope));
-    Nr_Bool Nry__rc_t4067 = NrmM2x4Nira8Analyzer10TypeSystem_isReferenceType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_t, Nr_scope);
+    Nr_Bool Nry__rc_t4071 = NrmM2x4Nira8Analyzer10TypeSystem_isReferenceType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_t, Nr_scope);
     NrxRelease(Nr_scope);
     NrxRelease(Nr_t);
-    return Nry__rc_t4067;
+    return Nry__rc_t4071;
 }
 
 Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isArrayType(NrM2x4Nira8Analyzer10TypeSystem* Nr_self, NrM2x4Nira6Parser4Type* Nr_t) {
@@ -56527,10 +55962,10 @@ Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isArrayType(NrM2x4Nira8Analyzer10TypeSy
         return 1;
     }
     if ((Nr_c != NULL && NrxIsSubclass(((NrxObject*)Nr_c)->type_info, &Nrti_NrM2x4Nira6Parser11GenericType))) {
-        Nr_Bool Nry__rc_t4068 = (((((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_baseType != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_baseType)->type_info, &Nrti_NrM2x4Nira6Parser8UnitType)) && NrxStringEq(((NrM2x4Nira6Parser8UnitType*)((NrM2x4Nira6Parser8UnitType*)(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_baseType)))->Nr_symbol, NrxConstString("Array", 5ULL))) && (NrAM2x4Nira6Parser4Type_count(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_args) == 1LL));
+        Nr_Bool Nry__rc_t4072 = (((((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_baseType != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_baseType)->type_info, &Nrti_NrM2x4Nira6Parser8UnitType)) && NrxStringEq(((NrM2x4Nira6Parser8UnitType*)((NrM2x4Nira6Parser8UnitType*)(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_baseType)))->Nr_symbol, NrxConstString("Array", 5ULL))) && (NrAM2x4Nira6Parser4Type_count(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_args) == 1LL));
         NrxRelease(Nr_c);
         NrxRelease(Nr_t);
-        return Nry__rc_t4068;
+        return Nry__rc_t4072;
     }
     NrxRelease(Nr_c);
     NrxRelease(Nr_t);
@@ -56546,17 +55981,17 @@ NrM2x4Nira6Parser4Type* NrmM2x4Nira8Analyzer10TypeSystem_getArrayElement(NrM2x4N
         return NULL;
     }
     if ((Nr_c != NULL && NrxIsSubclass(((NrxObject*)Nr_c)->type_info, &Nrti_NrM2x4Nira6Parser9ArrayType))) {
-        NrM2x4Nira6Parser4Type* Nry__rc_t4069 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser9ArrayType*)((NrM2x4Nira6Parser9ArrayType*)(Nr_c)))->Nr_element));
+        NrM2x4Nira6Parser4Type* Nry__rc_t4073 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser9ArrayType*)((NrM2x4Nira6Parser9ArrayType*)(Nr_c)))->Nr_element));
         NrxRelease(Nr_c);
         NrxRelease(Nr_t);
-        return Nry__rc_t4069;
+        return Nry__rc_t4073;
     }
     if ((Nr_c != NULL && NrxIsSubclass(((NrxObject*)Nr_c)->type_info, &Nrti_NrM2x4Nira6Parser11GenericType))) {
         if ((((((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_baseType != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_baseType)->type_info, &Nrti_NrM2x4Nira6Parser8UnitType)) && NrxStringEq(((NrM2x4Nira6Parser8UnitType*)((NrM2x4Nira6Parser8UnitType*)(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_baseType)))->Nr_symbol, NrxConstString("Array", 5ULL))) && (NrAM2x4Nira6Parser4Type_count(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_args) == 1LL))) {
-            NrM2x4Nira6Parser4Type* Nry__rc_t4070 = ((NrM2x4Nira6Parser4Type*)NrxRetain(NrAM2x4Nira6Parser4Type_get(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_args, 0LL)));
+            NrM2x4Nira6Parser4Type* Nry__rc_t4074 = ((NrM2x4Nira6Parser4Type*)NrxRetain(NrAM2x4Nira6Parser4Type_get(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_args, 0LL)));
             NrxRelease(Nr_c);
             NrxRelease(Nr_t);
-            return Nry__rc_t4070;
+            return Nry__rc_t4074;
         }
     }
     NrxRelease(Nr_c);
@@ -56578,10 +56013,10 @@ Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isHashTableType(NrM2x4Nira8Analyzer10Ty
         return 1;
     }
     if ((Nr_c != NULL && NrxIsSubclass(((NrxObject*)Nr_c)->type_info, &Nrti_NrM2x4Nira6Parser11GenericType))) {
-        Nr_Bool Nry__rc_t4071 = (((((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_baseType != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_baseType)->type_info, &Nrti_NrM2x4Nira6Parser8UnitType)) && NrxStringEq(((NrM2x4Nira6Parser8UnitType*)((NrM2x4Nira6Parser8UnitType*)(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_baseType)))->Nr_symbol, NrxConstString("HashTable", 9ULL))) && (NrAM2x4Nira6Parser4Type_count(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_args) == 2LL));
+        Nr_Bool Nry__rc_t4075 = (((((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_baseType != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_baseType)->type_info, &Nrti_NrM2x4Nira6Parser8UnitType)) && NrxStringEq(((NrM2x4Nira6Parser8UnitType*)((NrM2x4Nira6Parser8UnitType*)(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_baseType)))->Nr_symbol, NrxConstString("HashTable", 9ULL))) && (NrAM2x4Nira6Parser4Type_count(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_args) == 2LL));
         NrxRelease(Nr_c);
         NrxRelease(Nr_t);
-        return Nry__rc_t4071;
+        return Nry__rc_t4075;
     }
     NrxRelease(Nr_c);
     NrxRelease(Nr_t);
@@ -56597,17 +56032,17 @@ NrM2x4Nira6Parser4Type* NrmM2x4Nira8Analyzer10TypeSystem_getHashTableKey(NrM2x4N
         return NULL;
     }
     if ((Nr_c != NULL && NrxIsSubclass(((NrxObject*)Nr_c)->type_info, &Nrti_NrM2x4Nira6Parser13HashTableType))) {
-        NrM2x4Nira6Parser4Type* Nry__rc_t4072 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser13HashTableType*)((NrM2x4Nira6Parser13HashTableType*)(Nr_c)))->Nr_key));
+        NrM2x4Nira6Parser4Type* Nry__rc_t4076 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser13HashTableType*)((NrM2x4Nira6Parser13HashTableType*)(Nr_c)))->Nr_key));
         NrxRelease(Nr_c);
         NrxRelease(Nr_t);
-        return Nry__rc_t4072;
+        return Nry__rc_t4076;
     }
     if ((Nr_c != NULL && NrxIsSubclass(((NrxObject*)Nr_c)->type_info, &Nrti_NrM2x4Nira6Parser11GenericType))) {
         if ((((((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_baseType != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_baseType)->type_info, &Nrti_NrM2x4Nira6Parser8UnitType)) && NrxStringEq(((NrM2x4Nira6Parser8UnitType*)((NrM2x4Nira6Parser8UnitType*)(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_baseType)))->Nr_symbol, NrxConstString("HashTable", 9ULL))) && (NrAM2x4Nira6Parser4Type_count(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_args) == 2LL))) {
-            NrM2x4Nira6Parser4Type* Nry__rc_t4073 = ((NrM2x4Nira6Parser4Type*)NrxRetain(NrAM2x4Nira6Parser4Type_get(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_args, 0LL)));
+            NrM2x4Nira6Parser4Type* Nry__rc_t4077 = ((NrM2x4Nira6Parser4Type*)NrxRetain(NrAM2x4Nira6Parser4Type_get(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_args, 0LL)));
             NrxRelease(Nr_c);
             NrxRelease(Nr_t);
-            return Nry__rc_t4073;
+            return Nry__rc_t4077;
         }
     }
     NrxRelease(Nr_c);
@@ -56624,17 +56059,17 @@ NrM2x4Nira6Parser4Type* NrmM2x4Nira8Analyzer10TypeSystem_getHashTableValue(NrM2x
         return NULL;
     }
     if ((Nr_c != NULL && NrxIsSubclass(((NrxObject*)Nr_c)->type_info, &Nrti_NrM2x4Nira6Parser13HashTableType))) {
-        NrM2x4Nira6Parser4Type* Nry__rc_t4074 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser13HashTableType*)((NrM2x4Nira6Parser13HashTableType*)(Nr_c)))->Nr_value));
+        NrM2x4Nira6Parser4Type* Nry__rc_t4078 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser13HashTableType*)((NrM2x4Nira6Parser13HashTableType*)(Nr_c)))->Nr_value));
         NrxRelease(Nr_c);
         NrxRelease(Nr_t);
-        return Nry__rc_t4074;
+        return Nry__rc_t4078;
     }
     if ((Nr_c != NULL && NrxIsSubclass(((NrxObject*)Nr_c)->type_info, &Nrti_NrM2x4Nira6Parser11GenericType))) {
         if ((((((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_baseType != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_baseType)->type_info, &Nrti_NrM2x4Nira6Parser8UnitType)) && NrxStringEq(((NrM2x4Nira6Parser8UnitType*)((NrM2x4Nira6Parser8UnitType*)(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_baseType)))->Nr_symbol, NrxConstString("HashTable", 9ULL))) && (NrAM2x4Nira6Parser4Type_count(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_args) == 2LL))) {
-            NrM2x4Nira6Parser4Type* Nry__rc_t4075 = ((NrM2x4Nira6Parser4Type*)NrxRetain(NrAM2x4Nira6Parser4Type_get(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_args, 1LL)));
+            NrM2x4Nira6Parser4Type* Nry__rc_t4079 = ((NrM2x4Nira6Parser4Type*)NrxRetain(NrAM2x4Nira6Parser4Type_get(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_args, 1LL)));
             NrxRelease(Nr_c);
             NrxRelease(Nr_t);
-            return Nry__rc_t4075;
+            return Nry__rc_t4079;
         }
     }
     NrxRelease(Nr_c);
@@ -56683,9 +56118,9 @@ Nr_Int NrmM2x4Nira8Analyzer10TypeSystem_unsignedIntBitWidth(NrM2x4Nira8Analyzer1
 
 Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isUnsignedIntType(NrM2x4Nira8Analyzer10TypeSystem* Nr_self, NrM2x4Nira6Parser4Type* Nr_t) {
     Nr_t = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_t));
-    Nr_Bool Nry__rc_t4076 = (NrmM2x4Nira8Analyzer10TypeSystem_unsignedIntBitWidth((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_t) > 0LL);
+    Nr_Bool Nry__rc_t4080 = (NrmM2x4Nira8Analyzer10TypeSystem_unsignedIntBitWidth((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_t) > 0LL);
     NrxRelease(Nr_t);
-    return Nry__rc_t4076;
+    return Nry__rc_t4080;
 }
 
 NrM2x4Nira6Parser4Type* NrmM2x4Nira8Analyzer10TypeSystem_autoFlagsStorageType(NrM2x4Nira8Analyzer10TypeSystem* Nr_self, Nr_Int Nr_memberCount) {
@@ -56710,10 +56145,10 @@ Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isFlagsType(NrM2x4Nira8Analyzer10TypeSy
         return 0;
     }
     if ((Nr_c != NULL && NrxIsSubclass(((NrxObject*)Nr_c)->type_info, &Nrti_NrM2x4Nira6Parser11GenericType))) {
-        Nr_Bool Nry__rc_t4077 = (((((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_baseType != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_baseType)->type_info, &Nrti_NrM2x4Nira6Parser8UnitType)) && NrxStringEq(((NrM2x4Nira6Parser8UnitType*)((NrM2x4Nira6Parser8UnitType*)(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_baseType)))->Nr_symbol, NrxConstString("Flags", 5ULL))) && (((NrAM2x4Nira6Parser4Type_count(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_args) == 1LL) || (NrAM2x4Nira6Parser4Type_count(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_args) == 2LL))));
+        Nr_Bool Nry__rc_t4081 = (((((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_baseType != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_baseType)->type_info, &Nrti_NrM2x4Nira6Parser8UnitType)) && NrxStringEq(((NrM2x4Nira6Parser8UnitType*)((NrM2x4Nira6Parser8UnitType*)(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_baseType)))->Nr_symbol, NrxConstString("Flags", 5ULL))) && (((NrAM2x4Nira6Parser4Type_count(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_args) == 1LL) || (NrAM2x4Nira6Parser4Type_count(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_args) == 2LL))));
         NrxRelease(Nr_c);
         NrxRelease(Nr_t);
-        return Nry__rc_t4077;
+        return Nry__rc_t4081;
     }
     NrxRelease(Nr_c);
     NrxRelease(Nr_t);
@@ -56725,10 +56160,10 @@ NrM2x4Nira6Parser4Type* NrmM2x4Nira8Analyzer10TypeSystem_getFlagsEnumType(NrM2x4
     NrM2x4Nira6Parser4Type* Nr_c = NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_t, NULL);
     if (((Nr_c != NULL) && (Nr_c != NULL && NrxIsSubclass(((NrxObject*)Nr_c)->type_info, &Nrti_NrM2x4Nira6Parser11GenericType)))) {
         if ((((((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_baseType != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_baseType)->type_info, &Nrti_NrM2x4Nira6Parser8UnitType)) && NrxStringEq(((NrM2x4Nira6Parser8UnitType*)((NrM2x4Nira6Parser8UnitType*)(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_baseType)))->Nr_symbol, NrxConstString("Flags", 5ULL))) && (((NrAM2x4Nira6Parser4Type_count(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_args) == 1LL) || (NrAM2x4Nira6Parser4Type_count(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_args) == 2LL))))) {
-            NrM2x4Nira6Parser4Type* Nry__rc_t4078 = ((NrM2x4Nira6Parser4Type*)NrxRetain(NrAM2x4Nira6Parser4Type_get(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_args, 0LL)));
+            NrM2x4Nira6Parser4Type* Nry__rc_t4082 = ((NrM2x4Nira6Parser4Type*)NrxRetain(NrAM2x4Nira6Parser4Type_get(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_args, 0LL)));
             NrxRelease(Nr_c);
             NrxRelease(Nr_t);
-            return Nry__rc_t4078;
+            return Nry__rc_t4082;
         }
     }
     NrxRelease(Nr_c);
@@ -56742,25 +56177,25 @@ NrM2x4Nira6Parser4Type* NrmM2x4Nira8Analyzer10TypeSystem_getFlagsStorageType(NrM
     if (((Nr_c != NULL) && (Nr_c != NULL && NrxIsSubclass(((NrxObject*)Nr_c)->type_info, &Nrti_NrM2x4Nira6Parser11GenericType)))) {
         if (((((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_baseType != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_baseType)->type_info, &Nrti_NrM2x4Nira6Parser8UnitType)) && NrxStringEq(((NrM2x4Nira6Parser8UnitType*)((NrM2x4Nira6Parser8UnitType*)(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_baseType)))->Nr_symbol, NrxConstString("Flags", 5ULL)))) {
             if ((NrAM2x4Nira6Parser4Type_count(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_args) == 2LL)) {
-                NrM2x4Nira6Parser4Type* Nry__rc_t4079 = ((NrM2x4Nira6Parser4Type*)NrxRetain(NrAM2x4Nira6Parser4Type_get(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_args, 1LL)));
+                NrM2x4Nira6Parser4Type* Nry__rc_t4083 = ((NrM2x4Nira6Parser4Type*)NrxRetain(NrAM2x4Nira6Parser4Type_get(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_args, 1LL)));
                 NrxRelease(Nr_c);
                 NrxRelease(Nr_t);
-                return Nry__rc_t4079;
+                return Nry__rc_t4083;
             }
             if ((NrAM2x4Nira6Parser4Type_count(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_args) == 1LL)) {
                 NrM2x4Nira8Analyzer10SymbolInfo* Nr_enumSym = NrmM2x4Nira8Analyzer10TypeSystem_resolveTypeSymbol((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, NrAM2x4Nira6Parser4Type_get(((NrM2x4Nira6Parser11GenericType*)((NrM2x4Nira6Parser11GenericType*)(Nr_c)))->Nr_args, 0LL), NULL);
                 if ((((Nr_enumSym != NULL) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_enumSym)->Nr_kind == NrM2x4Nira8Analyzer10SymbolKind_enum)) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_enumSym)->Nr_declNode != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_enumSym)->Nr_declNode)->type_info, &Nrti_NrM2x4Nira6Parser8EnumDecl)))) {
-                    NrM2x4Nira6Parser4Type* Nry__rc_t4080 = NrmM2x4Nira8Analyzer10TypeSystem_autoFlagsStorageType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, NrAM2x4Nira6Parser10EnumMember_count(((NrM2x4Nira6Parser8EnumDecl*)(((NrM2x4Nira6Parser8EnumDecl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_enumSym)->Nr_declNode))))->Nr_members));
+                    NrM2x4Nira6Parser4Type* Nry__rc_t4084 = NrmM2x4Nira8Analyzer10TypeSystem_autoFlagsStorageType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, NrAM2x4Nira6Parser10EnumMember_count(((NrM2x4Nira6Parser8EnumDecl*)(((NrM2x4Nira6Parser8EnumDecl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_enumSym)->Nr_declNode))))->Nr_members));
                     NrxRelease(Nr_enumSym);
                     NrxRelease(Nr_c);
                     NrxRelease(Nr_t);
-                    return Nry__rc_t4080;
+                    return Nry__rc_t4084;
                 }
-                NrM2x4Nira6Parser8UnitType* Nry__rc_t4081 = NrnM2x4Nira6Parser8UnitType(NrxConstString("UInt64", 6ULL));
+                NrM2x4Nira6Parser8UnitType* Nry__rc_t4085 = NrnM2x4Nira6Parser8UnitType(NrxConstString("UInt64", 6ULL));
                 NrxRelease(Nr_enumSym);
                 NrxRelease(Nr_c);
                 NrxRelease(Nr_t);
-                return ((NrM2x4Nira6Parser4Type*)Nry__rc_t4081);
+                return ((NrM2x4Nira6Parser4Type*)Nry__rc_t4085);
             }
         }
     }
@@ -56772,30 +56207,30 @@ NrM2x4Nira6Parser4Type* NrmM2x4Nira8Analyzer10TypeSystem_getFlagsStorageType(NrM
 Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isAnyType(NrM2x4Nira8Analyzer10TypeSystem* Nr_self, NrM2x4Nira6Parser4Type* Nr_t) {
     Nr_t = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_t));
     NrM2x4Nira6Parser4Type* Nr_c = NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_t, NULL);
-    Nr_Bool Nry__rc_t4082 = (((Nr_c != NULL) && (Nr_c != NULL && NrxIsSubclass(((NrxObject*)Nr_c)->type_info, &Nrti_NrM2x4Nira6Parser8UnitType))) && NrxStringEq(((NrM2x4Nira6Parser8UnitType*)((NrM2x4Nira6Parser8UnitType*)(Nr_c)))->Nr_symbol, NrxConstString("Any", 3ULL)));
+    Nr_Bool Nry__rc_t4086 = (((Nr_c != NULL) && (Nr_c != NULL && NrxIsSubclass(((NrxObject*)Nr_c)->type_info, &Nrti_NrM2x4Nira6Parser8UnitType))) && NrxStringEq(((NrM2x4Nira6Parser8UnitType*)((NrM2x4Nira6Parser8UnitType*)(Nr_c)))->Nr_symbol, NrxConstString("Any", 3ULL)));
     NrxRelease(Nr_c);
     NrxRelease(Nr_t);
-    return Nry__rc_t4082;
+    return Nry__rc_t4086;
 }
 
 Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isUnionType(NrM2x4Nira8Analyzer10TypeSystem* Nr_self, NrM2x4Nira6Parser4Type* Nr_t) {
     Nr_t = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_t));
     NrM2x4Nira6Parser4Type* Nr_c = NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_t, NULL);
-    Nr_Bool Nry__rc_t4083 = ((Nr_c != NULL) && (Nr_c != NULL && NrxIsSubclass(((NrxObject*)Nr_c)->type_info, &Nrti_NrM2x4Nira6Parser9UnionType)));
+    Nr_Bool Nry__rc_t4087 = ((Nr_c != NULL) && (Nr_c != NULL && NrxIsSubclass(((NrxObject*)Nr_c)->type_info, &Nrti_NrM2x4Nira6Parser9UnionType)));
     NrxRelease(Nr_c);
     NrxRelease(Nr_t);
-    return Nry__rc_t4083;
+    return Nry__rc_t4087;
 }
 
 Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isInterfaceType(NrM2x4Nira8Analyzer10TypeSystem* Nr_self, NrM2x4Nira6Parser4Type* Nr_t, NrM2x4Nira8Analyzer5Scope* Nr_scope) {
     Nr_t = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_t));
     Nr_scope = ((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_scope));
     NrM2x4Nira8Analyzer10SymbolInfo* Nr_sym = NrmM2x4Nira8Analyzer10TypeSystem_resolveTypeSymbol((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_t, Nr_scope);
-    Nr_Bool Nry__rc_t4084 = ((Nr_sym != NULL) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_kind == NrM2x4Nira8Analyzer10SymbolKind_interface));
+    Nr_Bool Nry__rc_t4088 = ((Nr_sym != NULL) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_kind == NrM2x4Nira8Analyzer10SymbolKind_interface));
     NrxRelease(Nr_sym);
     NrxRelease(Nr_scope);
     NrxRelease(Nr_t);
-    return Nry__rc_t4084;
+    return Nry__rc_t4088;
 }
 
 Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_classImplementsInterface(NrM2x4Nira8Analyzer10TypeSystem* Nr_self, NrM2x4Nira8Analyzer10SymbolInfo* Nr_clSym, NrM2x4Nira8Analyzer10SymbolInfo* Nr_ifaceSym) {
@@ -56814,25 +56249,25 @@ Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_classImplementsInterface(NrM2x4Nira8Ana
             NrM2x4Nira6Parser9ClassDecl* Nr_cl = ((NrM2x4Nira6Parser9ClassDecl*)NrxRetain(((NrM2x4Nira6Parser9ClassDecl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_cur)->Nr_declNode))));
             NrM2x4Nira8Analyzer5Scope* Nr_ds = NrmM2x4Nira8Analyzer10SymbolInfo_getDeclScope((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_cur);
             NrM2x4Nira8Analyzer5Scope* Nr_lookupSc = ((Nr_ds != NULL) ? ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_ds)))) : ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self)->Nr_ctx)->Nr_rootScope)))));
-            NrAM2x4Nira6Parser11TypeLiteral Nry__rc_t4085 = NrraAM2x4Nira6Parser11TypeLiteral(((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_interfaces);
-            NrAM2x4Nira6Parser11TypeLiteral NryTmp950 = Nry__rc_t4085;
+            NrAM2x4Nira6Parser11TypeLiteral Nry__rc_t4089 = NrraAM2x4Nira6Parser11TypeLiteral(((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_interfaces);
+            NrAM2x4Nira6Parser11TypeLiteral NryTmp950 = Nry__rc_t4089;
             Nr_Int NryTmp951 = NrAM2x4Nira6Parser11TypeLiteral_count(NryTmp950);
             for (Nr_Int NryTmp952 = 0; NryTmp952 < NryTmp951; NryTmp952++) {
                 NrM2x4Nira6Parser11TypeLiteral* Nr_it = ((NrM2x4Nira6Parser11TypeLiteral*)NrxRetain(NryTmp950.heap->items[NryTmp952]));
                 if ((((NrM2x4Nira6Parser4Node*)Nr_it)->Nr_type != NULL)) {
                     NrM2x4Nira8Analyzer10SymbolInfo* Nr_iSym = NrmM2x4Nira8Analyzer10TypeSystem_resolveTypeSymbol((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser4Node*)Nr_it)->Nr_type, Nr_lookupSc);
-                    Nr_Bool Nry__rc_t4086 = 0;
+                    Nr_Bool Nry__rc_t4090 = 0;
                     if ((((Nr_iSym != NULL) && NrxStringEq(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_iSym)->Nr_name, ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ifaceSym)->Nr_name)) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_iSym)->Nr_kind == NrM2x4Nira8Analyzer10SymbolKind_interface))) {
-                        Nr_String Nry__rc_t4087 = NrmM2x4Nira8Analyzer15AnalyzerContext_joinModulePath((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self)->Nr_ctx, ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_iSym)->Nr_modulePath);
-                        Nr_String Nry__rc_t4088 = NrmM2x4Nira8Analyzer15AnalyzerContext_joinModulePath((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self)->Nr_ctx, ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ifaceSym)->Nr_modulePath);
-                        Nry__rc_t4086 = NrxStringEq(Nry__rc_t4087, Nry__rc_t4088);
-                        Nrrr6String(Nry__rc_t4088);
-                        Nrrr6String(Nry__rc_t4087);
+                        Nr_String Nry__rc_t4091 = NrmM2x4Nira8Analyzer15AnalyzerContext_joinModulePath((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self)->Nr_ctx, ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_iSym)->Nr_modulePath);
+                        Nr_String Nry__rc_t4092 = NrmM2x4Nira8Analyzer15AnalyzerContext_joinModulePath((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self)->Nr_ctx, ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_ifaceSym)->Nr_modulePath);
+                        Nry__rc_t4090 = NrxStringEq(Nry__rc_t4091, Nry__rc_t4092);
+                        Nrrr6String(Nry__rc_t4092);
+                        Nrrr6String(Nry__rc_t4091);
                     }
-                    if (Nry__rc_t4086) {
+                    if (Nry__rc_t4090) {
                         NrxRelease(Nr_iSym);
                         NrxRelease(Nr_it);
-                        NrrrAM2x4Nira6Parser11TypeLiteral(Nry__rc_t4085);
+                        NrrrAM2x4Nira6Parser11TypeLiteral(Nry__rc_t4089);
                         NrxRelease(Nr_lookupSc);
                         NrxRelease(Nr_ds);
                         NrxRelease(Nr_cl);
@@ -56845,11 +56280,11 @@ Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_classImplementsInterface(NrM2x4Nira8Ana
                 }
                 NrxRelease(Nr_it);
             }
-            NrrrAM2x4Nira6Parser11TypeLiteral(Nry__rc_t4085);
+            NrrrAM2x4Nira6Parser11TypeLiteral(Nry__rc_t4089);
             if (((((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_baseType != NULL) && (((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_baseType)->Nr_type != NULL))) {
-                NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t4089 = NrmM2x4Nira8Analyzer10TypeSystem_resolveTypeSymbol((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_baseType)->Nr_type, Nr_lookupSc);
+                NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t4093 = NrmM2x4Nira8Analyzer10TypeSystem_resolveTypeSymbol((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_baseType)->Nr_type, Nr_lookupSc);
                 NrxRelease(Nr_cur);
-                Nr_cur = Nry__rc_t4089;
+                Nr_cur = Nry__rc_t4093;
                 NrxRelease(Nr_lookupSc);
                 NrxRelease(Nr_ds);
                 NrxRelease(Nr_cl);
@@ -56871,11 +56306,11 @@ Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isManagedType(NrM2x4Nira8Analyzer10Type
     Nr_t = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_t));
     Nr_scope = ((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_scope));
     NrH6String4Bool Nr_visited = ((NrH6String4Bool){ .heap = NULL });
-    Nr_Bool Nry__rc_t4090 = NrmM2x4Nira8Analyzer10TypeSystem_isManagedTypeImpl((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_t, Nr_scope, Nr_visited);
+    Nr_Bool Nry__rc_t4094 = NrmM2x4Nira8Analyzer10TypeSystem_isManagedTypeImpl((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_t, Nr_scope, Nr_visited);
     NrrrH6String4Bool(Nr_visited);
     NrxRelease(Nr_scope);
     NrxRelease(Nr_t);
-    return Nry__rc_t4090;
+    return Nry__rc_t4094;
 }
 
 Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isManagedTypeImpl(NrM2x4Nira8Analyzer10TypeSystem* Nr_self, NrM2x4Nira6Parser4Type* Nr_t, NrM2x4Nira8Analyzer5Scope* Nr_scope, NrH6String4Bool Nr_visited) {
@@ -56904,22 +56339,22 @@ Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isManagedTypeImpl(NrM2x4Nira8Analyzer10
         return 1;
     }
     if ((Nr_c != NULL && NrxIsSubclass(((NrxObject*)Nr_c)->type_info, &Nrti_NrM2x4Nira6Parser12OptionalType))) {
-        Nr_Bool Nry__rc_t4091 = NrmM2x4Nira8Analyzer10TypeSystem_isManagedTypeImpl((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser12OptionalType*)((NrM2x4Nira6Parser12OptionalType*)(Nr_c)))->Nr_inner, Nr_scope, Nr_visited);
+        Nr_Bool Nry__rc_t4095 = NrmM2x4Nira8Analyzer10TypeSystem_isManagedTypeImpl((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser12OptionalType*)((NrM2x4Nira6Parser12OptionalType*)(Nr_c)))->Nr_inner, Nr_scope, Nr_visited);
         NrxRelease(Nr_c);
         NrrrH6String4Bool(Nr_visited);
         NrxRelease(Nr_scope);
         NrxRelease(Nr_t);
-        return Nry__rc_t4091;
+        return Nry__rc_t4095;
     }
     if ((Nr_c != NULL && NrxIsSubclass(((NrxObject*)Nr_c)->type_info, &Nrti_NrM2x4Nira6Parser9TupleType))) {
-        NrAM2x4Nira6Parser16TupleTypeElement Nry__rc_t4092 = NrraAM2x4Nira6Parser16TupleTypeElement(((NrM2x4Nira6Parser9TupleType*)((NrM2x4Nira6Parser9TupleType*)(Nr_c)))->Nr_elements);
-        NrAM2x4Nira6Parser16TupleTypeElement NryTmp953 = Nry__rc_t4092;
+        NrAM2x4Nira6Parser16TupleTypeElement Nry__rc_t4096 = NrraAM2x4Nira6Parser16TupleTypeElement(((NrM2x4Nira6Parser9TupleType*)((NrM2x4Nira6Parser9TupleType*)(Nr_c)))->Nr_elements);
+        NrAM2x4Nira6Parser16TupleTypeElement NryTmp953 = Nry__rc_t4096;
         Nr_Int NryTmp954 = NrAM2x4Nira6Parser16TupleTypeElement_count(NryTmp953);
         for (Nr_Int NryTmp955 = 0; NryTmp955 < NryTmp954; NryTmp955++) {
             NrM2x4Nira6Parser16TupleTypeElement* Nr_el = ((NrM2x4Nira6Parser16TupleTypeElement*)NrxRetain(NryTmp953.heap->items[NryTmp955]));
             if (NrmM2x4Nira8Analyzer10TypeSystem_isManagedTypeImpl((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser16TupleTypeElement*)Nr_el)->Nr_elemType, Nr_scope, Nr_visited)) {
                 NrxRelease(Nr_el);
-                NrrrAM2x4Nira6Parser16TupleTypeElement(Nry__rc_t4092);
+                NrrrAM2x4Nira6Parser16TupleTypeElement(Nry__rc_t4096);
                 NrxRelease(Nr_c);
                 NrrrH6String4Bool(Nr_visited);
                 NrxRelease(Nr_scope);
@@ -56928,7 +56363,7 @@ Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isManagedTypeImpl(NrM2x4Nira8Analyzer10
             }
             NrxRelease(Nr_el);
         }
-        NrrrAM2x4Nira6Parser16TupleTypeElement(Nry__rc_t4092);
+        NrrrAM2x4Nira6Parser16TupleTypeElement(Nry__rc_t4096);
         NrxRelease(Nr_c);
         NrrrH6String4Bool(Nr_visited);
         NrxRelease(Nr_scope);
@@ -56936,14 +56371,14 @@ Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isManagedTypeImpl(NrM2x4Nira8Analyzer10
         return 0;
     }
     if ((Nr_c != NULL && NrxIsSubclass(((NrxObject*)Nr_c)->type_info, &Nrti_NrM2x4Nira6Parser9UnionType))) {
-        NrAM2x4Nira6Parser4Type Nry__rc_t4093 = NrraAM2x4Nira6Parser4Type(((NrM2x4Nira6Parser9UnionType*)((NrM2x4Nira6Parser9UnionType*)(Nr_c)))->Nr_members);
-        NrAM2x4Nira6Parser4Type NryTmp956 = Nry__rc_t4093;
+        NrAM2x4Nira6Parser4Type Nry__rc_t4097 = NrraAM2x4Nira6Parser4Type(((NrM2x4Nira6Parser9UnionType*)((NrM2x4Nira6Parser9UnionType*)(Nr_c)))->Nr_members);
+        NrAM2x4Nira6Parser4Type NryTmp956 = Nry__rc_t4097;
         Nr_Int NryTmp957 = NrAM2x4Nira6Parser4Type_count(NryTmp956);
         for (Nr_Int NryTmp958 = 0; NryTmp958 < NryTmp957; NryTmp958++) {
             NrM2x4Nira6Parser4Type* Nr_m = ((NrM2x4Nira6Parser4Type*)NrxRetain(NryTmp956.heap->items[NryTmp958]));
             if (NrmM2x4Nira8Analyzer10TypeSystem_isManagedTypeImpl((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_m, Nr_scope, Nr_visited)) {
                 NrxRelease(Nr_m);
-                NrrrAM2x4Nira6Parser4Type(Nry__rc_t4093);
+                NrrrAM2x4Nira6Parser4Type(Nry__rc_t4097);
                 NrxRelease(Nr_c);
                 NrrrH6String4Bool(Nr_visited);
                 NrxRelease(Nr_scope);
@@ -56952,7 +56387,7 @@ Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isManagedTypeImpl(NrM2x4Nira8Analyzer10
             }
             NrxRelease(Nr_m);
         }
-        NrrrAM2x4Nira6Parser4Type(Nry__rc_t4093);
+        NrrrAM2x4Nira6Parser4Type(Nry__rc_t4097);
         NrxRelease(Nr_c);
         NrrrH6String4Bool(Nr_visited);
         NrxRelease(Nr_scope);
@@ -57045,14 +56480,14 @@ Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isManagedTypeImpl(NrM2x4Nira8Analyzer10
                 }
             }
             NrM2x4Nira8Analyzer5Scope* Nr_memScope = ((((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_memberScope != NULL) ? ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_memberScope)))) : ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_scope)))));
-            NrAM2x4Nira6Parser4Node Nry__rc_t4094 = NrraAM2x4Nira6Parser4Node(((NrM2x4Nira6Parser10StructDecl*)Nr_st)->Nr_members);
-            NrAM2x4Nira6Parser4Node NryTmp959 = Nry__rc_t4094;
+            NrAM2x4Nira6Parser4Node Nry__rc_t4098 = NrraAM2x4Nira6Parser4Node(((NrM2x4Nira6Parser10StructDecl*)Nr_st)->Nr_members);
+            NrAM2x4Nira6Parser4Node NryTmp959 = Nry__rc_t4098;
             Nr_Int NryTmp960 = NrAM2x4Nira6Parser4Node_count(NryTmp959);
             for (Nr_Int NryTmp961 = 0; NryTmp961 < NryTmp960; NryTmp961++) {
                 NrM2x4Nira6Parser4Node* Nr_m = ((NrM2x4Nira6Parser4Node*)NrxRetain(NryTmp959.heap->items[NryTmp961]));
                 if ((Nr_m != NULL && NrxIsSubclass(((NrxObject*)Nr_m)->type_info, &Nrti_NrM2x4Nira6Parser11DestroyDecl))) {
                     NrxRelease(Nr_m);
-                    NrrrAM2x4Nira6Parser4Node(Nry__rc_t4094);
+                    NrrrAM2x4Nira6Parser4Node(Nry__rc_t4098);
                     NrxRelease(Nr_memScope);
                     NrrrH6StringM2x4Nira6Parser4Type(Nr_bindings);
                     Nrrr6String(Nr_key);
@@ -57067,14 +56502,14 @@ Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isManagedTypeImpl(NrM2x4Nira8Analyzer10
                 if ((Nr_m != NULL && NrxIsSubclass(((NrxObject*)Nr_m)->type_info, &Nrti_NrM2x4Nira6Parser4Decl))) {
                     NrM2x4Nira6Parser4Type* Nr_ft = ((((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser4Decl*)(Nr_m)))->Nr_type != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser4Decl*)(Nr_m)))->Nr_type)))) : ((NrM2x4Nira6Parser4Type*)((((((NrM2x4Nira6Parser4Decl*)((NrM2x4Nira6Parser4Decl*)(Nr_m)))->Nr_typeLiteral != NULL) ? ((NrM2x4Nira6Parser4Type*)(((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser4Decl*)((NrM2x4Nira6Parser4Decl*)(Nr_m)))->Nr_typeLiteral)->Nr_type)))) : ((NrM2x4Nira6Parser4Type*)(NULL)))))));
                     if ((NrH6StringM2x4Nira6Parser4Type_count(Nr_bindings) > 0LL)) {
-                        NrM2x4Nira6Parser4Type* Nry__rc_t4095 = NrmM2x4Nira8Analyzer10TypeSystem_substituteType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_ft, Nr_bindings);
+                        NrM2x4Nira6Parser4Type* Nry__rc_t4099 = NrmM2x4Nira8Analyzer10TypeSystem_substituteType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_ft, Nr_bindings);
                         NrxRelease(Nr_ft);
-                        Nr_ft = Nry__rc_t4095;
+                        Nr_ft = Nry__rc_t4099;
                     }
                     if (NrmM2x4Nira8Analyzer10TypeSystem_isManagedTypeImpl((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_ft, Nr_memScope, Nr_visited)) {
                         NrxRelease(Nr_ft);
                         NrxRelease(Nr_m);
-                        NrrrAM2x4Nira6Parser4Node(Nry__rc_t4094);
+                        NrrrAM2x4Nira6Parser4Node(Nry__rc_t4098);
                         NrxRelease(Nr_memScope);
                         NrrrH6StringM2x4Nira6Parser4Type(Nr_bindings);
                         Nrrr6String(Nr_key);
@@ -57090,7 +56525,7 @@ Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isManagedTypeImpl(NrM2x4Nira8Analyzer10
                 }
                 NrxRelease(Nr_m);
             }
-            NrrrAM2x4Nira6Parser4Node(Nry__rc_t4094);
+            NrrrAM2x4Nira6Parser4Node(Nry__rc_t4098);
             NrxRelease(Nr_memScope);
             NrrrH6StringM2x4Nira6Parser4Type(Nr_bindings);
             Nrrr6String(Nr_key);
@@ -57122,15 +56557,15 @@ Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isSubclassOf(NrM2x4Nira8Analyzer10TypeS
     Nr_Int Nr_guard = 0LL;
     while (((Nr_cur != NULL) && (Nr_guard < 64LL))) {
         Nr_guard = (Nr_guard + 1LL);
-        Nr_Bool Nry__rc_t4096 = 0;
+        Nr_Bool Nry__rc_t4100 = 0;
         if ((NrxStringEq(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_cur)->Nr_name, ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym)->Nr_name) && (((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_cur)->Nr_kind == ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym)->Nr_kind))) {
-            Nr_String Nry__rc_t4097 = NrmM2x4Nira8Analyzer15AnalyzerContext_joinModulePath((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self)->Nr_ctx, ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_cur)->Nr_modulePath);
-            Nr_String Nry__rc_t4098 = NrmM2x4Nira8Analyzer15AnalyzerContext_joinModulePath((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self)->Nr_ctx, ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym)->Nr_modulePath);
-            Nry__rc_t4096 = NrxStringEq(Nry__rc_t4097, Nry__rc_t4098);
-            Nrrr6String(Nry__rc_t4098);
-            Nrrr6String(Nry__rc_t4097);
+            Nr_String Nry__rc_t4101 = NrmM2x4Nira8Analyzer15AnalyzerContext_joinModulePath((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self)->Nr_ctx, ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_cur)->Nr_modulePath);
+            Nr_String Nry__rc_t4102 = NrmM2x4Nira8Analyzer15AnalyzerContext_joinModulePath((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self)->Nr_ctx, ((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_baseSym)->Nr_modulePath);
+            Nry__rc_t4100 = NrxStringEq(Nry__rc_t4101, Nry__rc_t4102);
+            Nrrr6String(Nry__rc_t4102);
+            Nrrr6String(Nry__rc_t4101);
         }
-        if (Nry__rc_t4096) {
+        if (Nry__rc_t4100) {
             NrxRelease(Nr_cur);
             NrxRelease(Nr_baseSym);
             NrxRelease(Nr_child);
@@ -57141,9 +56576,9 @@ Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isSubclassOf(NrM2x4Nira8Analyzer10TypeS
             if (((((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_baseType != NULL) && (((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_baseType)->Nr_type != NULL))) {
                 NrM2x4Nira8Analyzer5Scope* Nr_ds = NrmM2x4Nira8Analyzer10SymbolInfo_getDeclScope((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_cur);
                 NrM2x4Nira8Analyzer5Scope* Nr_lookupSc = ((Nr_ds != NULL) ? ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_ds)))) : ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self)->Nr_ctx)->Nr_rootScope)))));
-                NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t4099 = NrmM2x4Nira8Analyzer10TypeSystem_resolveTypeSymbol((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_baseType)->Nr_type, Nr_lookupSc);
+                NrM2x4Nira8Analyzer10SymbolInfo* Nry__rc_t4103 = NrmM2x4Nira8Analyzer10TypeSystem_resolveTypeSymbol((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_baseType)->Nr_type, Nr_lookupSc);
                 NrxRelease(Nr_cur);
-                Nr_cur = Nry__rc_t4099;
+                Nr_cur = Nry__rc_t4103;
                 NrxRelease(Nr_lookupSc);
                 NrxRelease(Nr_ds);
                 NrxRelease(Nr_cl);
@@ -57193,19 +56628,19 @@ Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isAssignableTypeChain(NrM2x4Nira8Analyz
                     NrH6StringM2x4Nira6Parser4Type_set_impl(NrH6StringM2x4Nira6Parser4Type_uniq(&(Nr_bindings)), NrA6String_get(((NrM2x4Nira6Parser9ClassDecl*)Nr_cl)->Nr_typeParams, Nr_i), ((NrM2x4Nira6Parser4Type*)NrxRetain(NrAM2x4Nira6Parser4Type_get(((NrM2x4Nira6Parser11GenericType*)Nr_gt)->Nr_args, Nr_i))), true);
                     Nr_i = (Nr_i + 1LL);
                 }
-                NrM2x4Nira6Parser4Type* Nry__rc_t4100 = NrmM2x4Nira8Analyzer10TypeSystem_substituteType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_nextType, Nr_bindings);
+                NrM2x4Nira6Parser4Type* Nry__rc_t4104 = NrmM2x4Nira8Analyzer10TypeSystem_substituteType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_nextType, Nr_bindings);
                 NrxRelease(Nr_nextType);
-                Nr_nextType = Nry__rc_t4100;
+                Nr_nextType = Nry__rc_t4104;
                 NrrrH6StringM2x4Nira6Parser4Type(Nr_bindings);
             }
             NrxRelease(Nr_gt);
         }
         NrM2x4Nira8Analyzer5Scope* Nr_ds = NrmM2x4Nira8Analyzer10SymbolInfo_getDeclScope((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_curSym);
-        NrM2x4Nira8Analyzer5Scope* Nry__rc_t4101 = ((Nr_ds != NULL) ? ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_ds)))) : ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self)->Nr_ctx)->Nr_rootScope)))));
-        NrM2x4Nira6Parser4Type* Nry__rc_t4102 = NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_nextType, Nry__rc_t4101);
+        NrM2x4Nira8Analyzer5Scope* Nry__rc_t4105 = ((Nr_ds != NULL) ? ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(Nr_ds)))) : ((NrM2x4Nira8Analyzer5Scope*)(((NrM2x4Nira8Analyzer5Scope*)NrxRetain(((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self)->Nr_ctx)->Nr_rootScope)))));
+        NrM2x4Nira6Parser4Type* Nry__rc_t4106 = NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_nextType, Nry__rc_t4105);
         NrxRelease(Nr_curType);
-        Nr_curType = Nry__rc_t4102;
-        NrxRelease(Nry__rc_t4101);
+        Nr_curType = Nry__rc_t4106;
+        NrxRelease(Nry__rc_t4105);
         NrxRelease(Nr_ds);
         NrxRelease(Nr_nextType);
         NrxRelease(Nr_cl);
@@ -57224,10 +56659,10 @@ Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isCBoolType(NrM2x4Nira8Analyzer10TypeSy
         return 0;
     }
     NrM2x4Nira6Parser10MemberType* Nr_mt = ((NrM2x4Nira6Parser10MemberType*)NrxRetain(((NrM2x4Nira6Parser10MemberType*)(Nr_t))));
-    Nr_Bool Nry__rc_t4103 = (((((NrM2x4Nira6Parser10MemberType*)Nr_mt)->Nr_baseType != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira6Parser10MemberType*)Nr_mt)->Nr_baseType)->type_info, &Nrti_NrM2x4Nira6Parser8UnitType)) && NrxStringEq(((NrM2x4Nira6Parser8UnitType*)((NrM2x4Nira6Parser8UnitType*)(((NrM2x4Nira6Parser10MemberType*)Nr_mt)->Nr_baseType)))->Nr_symbol, NrxConstString("C", 1ULL))) && NrxStringEq(((NrM2x4Nira6Parser10MemberType*)Nr_mt)->Nr_member, NrxConstString("Bool", 4ULL)));
+    Nr_Bool Nry__rc_t4107 = (((((NrM2x4Nira6Parser10MemberType*)Nr_mt)->Nr_baseType != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira6Parser10MemberType*)Nr_mt)->Nr_baseType)->type_info, &Nrti_NrM2x4Nira6Parser8UnitType)) && NrxStringEq(((NrM2x4Nira6Parser8UnitType*)((NrM2x4Nira6Parser8UnitType*)(((NrM2x4Nira6Parser10MemberType*)Nr_mt)->Nr_baseType)))->Nr_symbol, NrxConstString("C", 1ULL))) && NrxStringEq(((NrM2x4Nira6Parser10MemberType*)Nr_mt)->Nr_member, NrxConstString("Bool", 4ULL)));
     NrxRelease(Nr_mt);
     NrxRelease(Nr_t);
-    return Nry__rc_t4103;
+    return Nry__rc_t4107;
 }
 
 Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isCPointerType(NrM2x4Nira8Analyzer10TypeSystem* Nr_self, NrM2x4Nira6Parser4Type* Nr_t) {
@@ -57293,24 +56728,24 @@ Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isAssignable(NrM2x4Nira8Analyzer10TypeS
         return 1;
     }
     if (NrmM2x4Nira8Analyzer10TypeSystem_isAnyType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_ct)) {
-        Nr_Bool Nry__rc_t4104 = ((!NrmM2x4Nira8Analyzer10TypeSystem_isVoidType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_cv)) && (!NrmM2x4Nira8Analyzer10TypeSystem_isErrorType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_cv)));
+        Nr_Bool Nry__rc_t4108 = ((!NrmM2x4Nira8Analyzer10TypeSystem_isVoidType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_cv)) && (!NrmM2x4Nira8Analyzer10TypeSystem_isErrorType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_cv)));
         NrxRelease(Nr_cv);
         NrxRelease(Nr_ct);
         NrxRelease(Nr_valueNode);
         NrxRelease(Nr_value);
         NrxRelease(Nr_target);
-        return Nry__rc_t4104;
+        return Nry__rc_t4108;
     }
     if ((Nr_ct != NULL && NrxIsSubclass(((NrxObject*)Nr_ct)->type_info, &Nrti_NrM2x4Nira6Parser9UnionType))) {
         if ((Nr_cv != NULL && NrxIsSubclass(((NrxObject*)Nr_cv)->type_info, &Nrti_NrM2x4Nira6Parser9UnionType))) {
-            NrAM2x4Nira6Parser4Type Nry__rc_t4105 = NrraAM2x4Nira6Parser4Type(((NrM2x4Nira6Parser9UnionType*)((NrM2x4Nira6Parser9UnionType*)(Nr_cv)))->Nr_members);
-            NrAM2x4Nira6Parser4Type NryTmp962 = Nry__rc_t4105;
+            NrAM2x4Nira6Parser4Type Nry__rc_t4109 = NrraAM2x4Nira6Parser4Type(((NrM2x4Nira6Parser9UnionType*)((NrM2x4Nira6Parser9UnionType*)(Nr_cv)))->Nr_members);
+            NrAM2x4Nira6Parser4Type NryTmp962 = Nry__rc_t4109;
             Nr_Int NryTmp963 = NrAM2x4Nira6Parser4Type_count(NryTmp962);
             for (Nr_Int NryTmp964 = 0; NryTmp964 < NryTmp963; NryTmp964++) {
                 NrM2x4Nira6Parser4Type* Nr_vm = ((NrM2x4Nira6Parser4Type*)NrxRetain(NryTmp962.heap->items[NryTmp964]));
                 if ((!NrmM2x4Nira8Analyzer10TypeSystem_isAssignable((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, ((NrM2x4Nira6Parser4Type*)((NrM2x4Nira6Parser9UnionType*)(Nr_ct))), Nr_vm, NULL))) {
                     NrxRelease(Nr_vm);
-                    NrrrAM2x4Nira6Parser4Type(Nry__rc_t4105);
+                    NrrrAM2x4Nira6Parser4Type(Nry__rc_t4109);
                     NrxRelease(Nr_cv);
                     NrxRelease(Nr_ct);
                     NrxRelease(Nr_valueNode);
@@ -57320,7 +56755,7 @@ Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isAssignable(NrM2x4Nira8Analyzer10TypeS
                 }
                 NrxRelease(Nr_vm);
             }
-            NrrrAM2x4Nira6Parser4Type(Nry__rc_t4105);
+            NrrrAM2x4Nira6Parser4Type(Nry__rc_t4109);
             NrxRelease(Nr_cv);
             NrxRelease(Nr_ct);
             NrxRelease(Nr_valueNode);
@@ -57328,14 +56763,14 @@ Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isAssignable(NrM2x4Nira8Analyzer10TypeS
             NrxRelease(Nr_target);
             return 1;
         }
-        NrAM2x4Nira6Parser4Type Nry__rc_t4106 = NrraAM2x4Nira6Parser4Type(((NrM2x4Nira6Parser9UnionType*)((NrM2x4Nira6Parser9UnionType*)(Nr_ct)))->Nr_members);
-        NrAM2x4Nira6Parser4Type NryTmp965 = Nry__rc_t4106;
+        NrAM2x4Nira6Parser4Type Nry__rc_t4110 = NrraAM2x4Nira6Parser4Type(((NrM2x4Nira6Parser9UnionType*)((NrM2x4Nira6Parser9UnionType*)(Nr_ct)))->Nr_members);
+        NrAM2x4Nira6Parser4Type NryTmp965 = Nry__rc_t4110;
         Nr_Int NryTmp966 = NrAM2x4Nira6Parser4Type_count(NryTmp965);
         for (Nr_Int NryTmp967 = 0; NryTmp967 < NryTmp966; NryTmp967++) {
             NrM2x4Nira6Parser4Type* Nr_m = ((NrM2x4Nira6Parser4Type*)NrxRetain(NryTmp965.heap->items[NryTmp967]));
             if (NrmM2x4Nira8Analyzer10TypeSystem_isAssignable((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_m, Nr_cv, Nr_valueNode)) {
                 NrxRelease(Nr_m);
-                NrrrAM2x4Nira6Parser4Type(Nry__rc_t4106);
+                NrrrAM2x4Nira6Parser4Type(Nry__rc_t4110);
                 NrxRelease(Nr_cv);
                 NrxRelease(Nr_ct);
                 NrxRelease(Nr_valueNode);
@@ -57345,7 +56780,7 @@ Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isAssignable(NrM2x4Nira8Analyzer10TypeS
             }
             NrxRelease(Nr_m);
         }
-        NrrrAM2x4Nira6Parser4Type(Nry__rc_t4106);
+        NrrrAM2x4Nira6Parser4Type(Nry__rc_t4110);
         NrxRelease(Nr_cv);
         NrxRelease(Nr_ct);
         NrxRelease(Nr_valueNode);
@@ -57377,14 +56812,14 @@ Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isAssignable(NrM2x4Nira8Analyzer10TypeS
             }
             NrxRelease(Nr_cvInner);
         }
-        Nr_Bool Nry__rc_t4107 = NrmM2x4Nira8Analyzer10TypeSystem_isAssignable((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_ctInner, Nr_cv, Nr_valueNode);
+        Nr_Bool Nry__rc_t4111 = NrmM2x4Nira8Analyzer10TypeSystem_isAssignable((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_ctInner, Nr_cv, Nr_valueNode);
         NrxRelease(Nr_ctInner);
         NrxRelease(Nr_cv);
         NrxRelease(Nr_ct);
         NrxRelease(Nr_valueNode);
         NrxRelease(Nr_value);
         NrxRelease(Nr_target);
-        return Nry__rc_t4107;
+        return Nry__rc_t4111;
     }
     if (NrmM2x4Nira8Analyzer10TypeSystem_isWeakRefType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_ct)) {
         if (NrmM2x4Nira8Analyzer10TypeSystem_typeEquals((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_cv, ((NrM2x4Nira8Analyzer15AnalyzerContext*)((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self)->Nr_ctx)->Nr_typeNull)) {
@@ -57411,14 +56846,14 @@ Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isAssignable(NrM2x4Nira8Analyzer10TypeS
                 }
                 NrxRelease(Nr_cvInner);
             }
-            Nr_Bool Nry__rc_t4108 = NrmM2x4Nira8Analyzer10TypeSystem_isAssignable((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_ctInner, Nr_cv, Nr_valueNode);
+            Nr_Bool Nry__rc_t4112 = NrmM2x4Nira8Analyzer10TypeSystem_isAssignable((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_ctInner, Nr_cv, Nr_valueNode);
             NrxRelease(Nr_ctInner);
             NrxRelease(Nr_cv);
             NrxRelease(Nr_ct);
             NrxRelease(Nr_valueNode);
             NrxRelease(Nr_value);
             NrxRelease(Nr_target);
-            return Nry__rc_t4108;
+            return Nry__rc_t4112;
         }
         NrxRelease(Nr_ctInner);
     }
@@ -57437,7 +56872,7 @@ Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isAssignable(NrM2x4Nira8Analyzer10TypeS
         }
         NrM2x4Nira6Parser4Type* Nr_inner = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira6Parser9ErrorType*)((NrM2x4Nira6Parser9ErrorType*)(Nr_ct)))->Nr_inner));
         if ((Nr_inner != NULL)) {
-            Nr_Bool Nry__rc_t4109 = NrmM2x4Nira8Analyzer10TypeSystem_isAssignable((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_inner, Nr_cv, Nr_valueNode);
+            Nr_Bool Nry__rc_t4113 = NrmM2x4Nira8Analyzer10TypeSystem_isAssignable((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_inner, Nr_cv, Nr_valueNode);
             NrxRelease(Nr_inner);
             NrxRelease(Nr_errSym);
             NrxRelease(Nr_valSym);
@@ -57446,9 +56881,9 @@ Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isAssignable(NrM2x4Nira8Analyzer10TypeS
             NrxRelease(Nr_valueNode);
             NrxRelease(Nr_value);
             NrxRelease(Nr_target);
-            return Nry__rc_t4109;
+            return Nry__rc_t4113;
         }
-        Nr_Bool Nry__rc_t4110 = NrmM2x4Nira8Analyzer10TypeSystem_isVoidType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_cv);
+        Nr_Bool Nry__rc_t4114 = NrmM2x4Nira8Analyzer10TypeSystem_isVoidType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_cv);
         NrxRelease(Nr_inner);
         NrxRelease(Nr_errSym);
         NrxRelease(Nr_valSym);
@@ -57457,7 +56892,7 @@ Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isAssignable(NrM2x4Nira8Analyzer10TypeS
         NrxRelease(Nr_valueNode);
         NrxRelease(Nr_value);
         NrxRelease(Nr_target);
-        return Nry__rc_t4110;
+        return Nry__rc_t4114;
     }
     NrM2x4Nira8Analyzer10SymbolInfo* Nr_targetSym = NrmM2x4Nira8Analyzer10TypeSystem_resolveTypeSymbol((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_ct, NULL);
     NrM2x4Nira8Analyzer10SymbolInfo* Nr_valueSym = NrmM2x4Nira8Analyzer10TypeSystem_resolveTypeSymbol((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_cv, NULL);
@@ -57601,8 +57036,8 @@ Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isAssignable(NrM2x4Nira8Analyzer10TypeS
         NrM2x4Nira6Parser9TupleType* Nr_tv = ((NrM2x4Nira6Parser9TupleType*)NrxRetain(((NrM2x4Nira6Parser9TupleType*)(Nr_cv))));
         if ((NrAM2x4Nira6Parser16TupleTypeElement_count(((NrM2x4Nira6Parser9TupleType*)Nr_tv)->Nr_elements) <= NrAM2x4Nira6Parser16TupleTypeElement_count(((NrM2x4Nira6Parser9TupleType*)Nr_tt)->Nr_elements))) {
             Nr_Bool Nr_allNamed = 1;
-            NrAM2x4Nira6Parser16TupleTypeElement Nry__rc_t4111 = NrraAM2x4Nira6Parser16TupleTypeElement(((NrM2x4Nira6Parser9TupleType*)Nr_tv)->Nr_elements);
-            NrAM2x4Nira6Parser16TupleTypeElement NryTmp968 = Nry__rc_t4111;
+            NrAM2x4Nira6Parser16TupleTypeElement Nry__rc_t4115 = NrraAM2x4Nira6Parser16TupleTypeElement(((NrM2x4Nira6Parser9TupleType*)Nr_tv)->Nr_elements);
+            NrAM2x4Nira6Parser16TupleTypeElement NryTmp968 = Nry__rc_t4115;
             Nr_Int NryTmp969 = NrAM2x4Nira6Parser16TupleTypeElement_count(NryTmp968);
             for (Nr_Int NryTmp970 = 0; NryTmp970 < NryTmp969; NryTmp970++) {
                 NrM2x4Nira6Parser16TupleTypeElement* Nr_el = ((NrM2x4Nira6Parser16TupleTypeElement*)NrxRetain(NryTmp968.heap->items[NryTmp970]));
@@ -57613,17 +57048,17 @@ Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isAssignable(NrM2x4Nira8Analyzer10TypeS
                 }
                 NrxRelease(Nr_el);
             }
-            NrrrAM2x4Nira6Parser16TupleTypeElement(Nry__rc_t4111);
+            NrrrAM2x4Nira6Parser16TupleTypeElement(Nry__rc_t4115);
             if (Nr_allNamed) {
                 Nr_Bool Nr_ok = 1;
-                NrAM2x4Nira6Parser16TupleTypeElement Nry__rc_t4112 = NrraAM2x4Nira6Parser16TupleTypeElement(((NrM2x4Nira6Parser9TupleType*)Nr_tv)->Nr_elements);
-                NrAM2x4Nira6Parser16TupleTypeElement NryTmp971 = Nry__rc_t4112;
+                NrAM2x4Nira6Parser16TupleTypeElement Nry__rc_t4116 = NrraAM2x4Nira6Parser16TupleTypeElement(((NrM2x4Nira6Parser9TupleType*)Nr_tv)->Nr_elements);
+                NrAM2x4Nira6Parser16TupleTypeElement NryTmp971 = Nry__rc_t4116;
                 Nr_Int NryTmp972 = NrAM2x4Nira6Parser16TupleTypeElement_count(NryTmp971);
                 for (Nr_Int NryTmp973 = 0; NryTmp973 < NryTmp972; NryTmp973++) {
                     NrM2x4Nira6Parser16TupleTypeElement* Nr_vel = ((NrM2x4Nira6Parser16TupleTypeElement*)NrxRetain(NryTmp971.heap->items[NryTmp973]));
                     Nr_Bool Nr_matched = 0;
-                    NrAM2x4Nira6Parser16TupleTypeElement Nry__rc_t4113 = NrraAM2x4Nira6Parser16TupleTypeElement(((NrM2x4Nira6Parser9TupleType*)Nr_tt)->Nr_elements);
-                    NrAM2x4Nira6Parser16TupleTypeElement NryTmp974 = Nry__rc_t4113;
+                    NrAM2x4Nira6Parser16TupleTypeElement Nry__rc_t4117 = NrraAM2x4Nira6Parser16TupleTypeElement(((NrM2x4Nira6Parser9TupleType*)Nr_tt)->Nr_elements);
+                    NrAM2x4Nira6Parser16TupleTypeElement NryTmp974 = Nry__rc_t4117;
                     Nr_Int NryTmp975 = NrAM2x4Nira6Parser16TupleTypeElement_count(NryTmp974);
                     for (Nr_Int NryTmp976 = 0; NryTmp976 < NryTmp975; NryTmp976++) {
                         NrM2x4Nira6Parser16TupleTypeElement* Nr_tel = ((NrM2x4Nira6Parser16TupleTypeElement*)NrxRetain(NryTmp974.heap->items[NryTmp976]));
@@ -57637,7 +57072,7 @@ Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isAssignable(NrM2x4Nira8Analyzer10TypeS
                         }
                         NrxRelease(Nr_tel);
                     }
-                    NrrrAM2x4Nira6Parser16TupleTypeElement(Nry__rc_t4113);
+                    NrrrAM2x4Nira6Parser16TupleTypeElement(Nry__rc_t4117);
                     if (((!Nr_matched) || (!Nr_ok))) {
                         Nr_ok = 0;
                         NrxRelease(Nr_vel);
@@ -57645,16 +57080,16 @@ Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isAssignable(NrM2x4Nira8Analyzer10TypeS
                     }
                     NrxRelease(Nr_vel);
                 }
-                NrrrAM2x4Nira6Parser16TupleTypeElement(Nry__rc_t4112);
+                NrrrAM2x4Nira6Parser16TupleTypeElement(Nry__rc_t4116);
                 if (Nr_ok) {
-                    NrAM2x4Nira6Parser16TupleTypeElement Nry__rc_t4114 = NrraAM2x4Nira6Parser16TupleTypeElement(((NrM2x4Nira6Parser9TupleType*)Nr_tt)->Nr_elements);
-                    NrAM2x4Nira6Parser16TupleTypeElement NryTmp977 = Nry__rc_t4114;
+                    NrAM2x4Nira6Parser16TupleTypeElement Nry__rc_t4118 = NrraAM2x4Nira6Parser16TupleTypeElement(((NrM2x4Nira6Parser9TupleType*)Nr_tt)->Nr_elements);
+                    NrAM2x4Nira6Parser16TupleTypeElement NryTmp977 = Nry__rc_t4118;
                     Nr_Int NryTmp978 = NrAM2x4Nira6Parser16TupleTypeElement_count(NryTmp977);
                     for (Nr_Int NryTmp979 = 0; NryTmp979 < NryTmp978; NryTmp979++) {
                         NrM2x4Nira6Parser16TupleTypeElement* Nr_tel = ((NrM2x4Nira6Parser16TupleTypeElement*)NrxRetain(NryTmp977.heap->items[NryTmp979]));
                         Nr_Bool Nr_provided = 0;
-                        NrAM2x4Nira6Parser16TupleTypeElement Nry__rc_t4115 = NrraAM2x4Nira6Parser16TupleTypeElement(((NrM2x4Nira6Parser9TupleType*)Nr_tv)->Nr_elements);
-                        NrAM2x4Nira6Parser16TupleTypeElement NryTmp980 = Nry__rc_t4115;
+                        NrAM2x4Nira6Parser16TupleTypeElement Nry__rc_t4119 = NrraAM2x4Nira6Parser16TupleTypeElement(((NrM2x4Nira6Parser9TupleType*)Nr_tv)->Nr_elements);
+                        NrAM2x4Nira6Parser16TupleTypeElement NryTmp980 = Nry__rc_t4119;
                         Nr_Int NryTmp981 = NrAM2x4Nira6Parser16TupleTypeElement_count(NryTmp980);
                         for (Nr_Int NryTmp982 = 0; NryTmp982 < NryTmp981; NryTmp982++) {
                             NrM2x4Nira6Parser16TupleTypeElement* Nr_vel = ((NrM2x4Nira6Parser16TupleTypeElement*)NrxRetain(NryTmp980.heap->items[NryTmp982]));
@@ -57665,7 +57100,7 @@ Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isAssignable(NrM2x4Nira8Analyzer10TypeS
                             }
                             NrxRelease(Nr_vel);
                         }
-                        NrrrAM2x4Nira6Parser16TupleTypeElement(Nry__rc_t4115);
+                        NrrrAM2x4Nira6Parser16TupleTypeElement(Nry__rc_t4119);
                         if (((!Nr_provided) && (((NrM2x4Nira6Parser16TupleTypeElement*)Nr_tel)->Nr_defaultValue == NULL))) {
                             Nr_ok = 0;
                             NrxRelease(Nr_tel);
@@ -57673,7 +57108,7 @@ Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isAssignable(NrM2x4Nira8Analyzer10TypeS
                         }
                         NrxRelease(Nr_tel);
                     }
-                    NrrrAM2x4Nira6Parser16TupleTypeElement(Nry__rc_t4114);
+                    NrrrAM2x4Nira6Parser16TupleTypeElement(Nry__rc_t4118);
                     if (Nr_ok) {
                         NrxRelease(Nr_tv);
                         NrxRelease(Nr_tt);
@@ -57704,19 +57139,19 @@ Nr_Bool NrmM2x4Nira8Analyzer10TypeSystem_isAssignable(NrM2x4Nira8Analyzer10TypeS
 
 Nr_String NrmM2x4Nira8Analyzer10TypeSystem_typeToKey(NrM2x4Nira8Analyzer10TypeSystem* Nr_self, NrM2x4Nira6Parser4Type* Nr_t) {
     Nr_t = ((NrM2x4Nira6Parser4Type*)NrxRetain(Nr_t));
-    NrM2x4Nira6Parser4Type* Nry__rc_t4116 = NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_t, NULL);
-    Nr_String Nry__rc_t4117 = NrM2x4Nira6Parser12typeToString(Nry__rc_t4116);
-    NrxRelease(Nry__rc_t4116);
+    NrM2x4Nira6Parser4Type* Nry__rc_t4120 = NrmM2x4Nira8Analyzer10TypeSystem_canonicalizeType((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self, Nr_t, NULL);
+    Nr_String Nry__rc_t4121 = NrM2x4Nira6Parser12typeToString(Nry__rc_t4120);
+    NrxRelease(Nry__rc_t4120);
     NrxRelease(Nr_t);
-    return Nry__rc_t4117;
+    return Nry__rc_t4121;
 }
 
 void NrcM2x4Nira8Analyzer10TypeSystem(NrM2x4Nira8Analyzer10TypeSystem* Nr_self, NrM2x4Nira8Analyzer15AnalyzerContext* Nr_ctx) {
     (void)Nr_self;
     Nr_ctx = ((NrM2x4Nira8Analyzer15AnalyzerContext*)NrxRetain(Nr_ctx));
-    NrM2x4Nira8Analyzer15AnalyzerContext* Nry__rc_t3934 = ((NrM2x4Nira8Analyzer15AnalyzerContext*)NrxRetain(Nr_ctx));
+    NrM2x4Nira8Analyzer15AnalyzerContext* Nry__rc_t3938 = ((NrM2x4Nira8Analyzer15AnalyzerContext*)NrxRetain(Nr_ctx));
     NrxRelease(((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self)->Nr_ctx);
-    ((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self)->Nr_ctx = Nry__rc_t3934;
+    ((NrM2x4Nira8Analyzer10TypeSystem*)Nr_self)->Nr_ctx = Nry__rc_t3938;
     NrxRelease(Nr_ctx);
 }
 
@@ -76174,12 +75609,12 @@ NrM2x4Nira8Analyzer13SemanticError NrcM2x4Nira8Analyzer13SemanticError(NrM2x4Nir
     Nr_message = Nrra6String(Nr_message);
     Nr_filePath = Nrra6String(Nr_filePath);
     (Nr_self->Nr_range) = Nr_range;
-    Nr_String Nry__rc_t3867 = Nrra6String(Nr_message);
+    Nr_String Nry__rc_t3871 = Nrra6String(Nr_message);
     Nrrr6String((Nr_self->Nr_message));
-    (Nr_self->Nr_message) = Nry__rc_t3867;
-    Nr_String Nry__rc_t3868 = Nrra6String(Nr_filePath);
+    (Nr_self->Nr_message) = Nry__rc_t3871;
+    Nr_String Nry__rc_t3872 = Nrra6String(Nr_filePath);
     Nrrr6String((Nr_self->Nr_filePath));
-    (Nr_self->Nr_filePath) = Nry__rc_t3868;
+    (Nr_self->Nr_filePath) = Nry__rc_t3872;
     Nrrr6String(Nr_filePath);
     Nrrr6String(Nr_message);
     return _val;
@@ -77243,10 +76678,18 @@ NrM2x4Nira8Analyzer20ModuleAnalysisResult* NrM2x4Nira8Analyzer28analyzeModuleWit
     Nr_Int NryTmp1714 = NrAM2x4Nira8Analyzer11ModuleEntry_count(NryTmp1713);
     for (Nr_Int NryTmp1715 = 0; NryTmp1715 < NryTmp1714; NryTmp1715++) {
         NrM2x4Nira8Analyzer11ModuleEntry* Nr_m = ((NrM2x4Nira8Analyzer11ModuleEntry*)NrxRetain(NryTmp1713.heap->items[NryTmp1715]));
-        NrmM2x4Nira8Analyzer13PassTypeCheck_checkModuleFiles((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_typePass, ((NrM2x4Nira8Analyzer11ModuleEntry*)Nr_m)->Nr_scope, ((NrM2x4Nira8Analyzer11ModuleEntry*)Nr_m)->Nr_astRoots, ((NrM2x4Nira8Analyzer11ModuleEntry*)Nr_m)->Nr_filePaths);
+        if ((NrAM2x4Nira6Parser4Node_count(((NrM2x4Nira8Analyzer11ModuleEntry*)Nr_m)->Nr_ownAstRoots) > 0LL)) {
+            ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_typePass)->Nr_skipBodies = 0;
+            NrmM2x4Nira8Analyzer13PassTypeCheck_checkModuleFiles((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_typePass, ((NrM2x4Nira8Analyzer11ModuleEntry*)Nr_m)->Nr_scope, ((NrM2x4Nira8Analyzer11ModuleEntry*)Nr_m)->Nr_ownAstRoots, ((NrM2x4Nira8Analyzer11ModuleEntry*)Nr_m)->Nr_ownFilePaths);
+        }
+        if ((NrAM2x4Nira6Parser4Node_count(((NrM2x4Nira8Analyzer11ModuleEntry*)Nr_m)->Nr_extAstRoots) > 0LL)) {
+            ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_typePass)->Nr_skipBodies = 1;
+            NrmM2x4Nira8Analyzer13PassTypeCheck_checkModuleFiles((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_typePass, ((NrM2x4Nira8Analyzer11ModuleEntry*)Nr_m)->Nr_scope, ((NrM2x4Nira8Analyzer11ModuleEntry*)Nr_m)->Nr_extAstRoots, ((NrM2x4Nira8Analyzer11ModuleEntry*)Nr_m)->Nr_extFilePaths);
+        }
         NrxRelease(Nr_m);
     }
     NrrrAM2x4Nira8Analyzer11ModuleEntry(Nry__rc_t15);
+    ((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_typePass)->Nr_skipBodies = 0;
     NrmM2x4Nira8Analyzer13PassTypeCheck_checkModuleFiles((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_typePass, ((NrM2x4Nira8Analyzer15AnalyzerContext*)Nr_ctx)->Nr_rootScope, Nr_rootAsts, Nr_rootPaths);
     NrAM2x4Nira6Parser4Node Nr_matDecls = NrmM2x4Nira8Analyzer13PassTypeCheck_getMaterializedTopDecls((NrM2x4Nira8Analyzer13PassTypeCheck*)Nr_typePass);
     if ((NrAM2x4Nira6Parser4Node_count(Nr_matDecls) > 0LL)) {
@@ -81344,10 +80787,10 @@ Nr_Bool NrM2x4Nira8Analyzer21isGenericTypeAliasSym(NrM2x4Nira8Analyzer10SymbolIn
         return 0;
     }
     NrM2x4Nira6Parser13TypeAliasDecl* Nr_ta = ((NrM2x4Nira6Parser13TypeAliasDecl*)NrxRetain(((NrM2x4Nira6Parser13TypeAliasDecl*)(((NrM2x4Nira8Analyzer10SymbolInfo*)Nr_sym)->Nr_declNode))));
-    Nr_Bool Nry__rc_t3903 = (NrA6String_count(((NrM2x4Nira6Parser13TypeAliasDecl*)Nr_ta)->Nr_typeParams) > 0LL);
+    Nr_Bool Nry__rc_t3907 = (NrA6String_count(((NrM2x4Nira6Parser13TypeAliasDecl*)Nr_ta)->Nr_typeParams) > 0LL);
     NrxRelease(Nr_ta);
     NrxRelease(Nr_sym);
-    return Nry__rc_t3903;
+    return Nry__rc_t3907;
 }
 
 Nr_String NrM2x4Nira8Analyzer16narrowAccessPath(NrM2x4Nira6Parser4Node* Nr_node) {
@@ -81357,9 +80800,9 @@ Nr_String NrM2x4Nira8Analyzer16narrowAccessPath(NrM2x4Nira6Parser4Node* Nr_node)
         return NrxConstString("", 0ULL);
     }
     if ((Nr_node != NULL && NrxIsSubclass(((NrxObject*)Nr_node)->type_info, &Nrti_NrM2x4Nira6Parser2ID))) {
-        Nr_String Nry__rc_t3908 = Nrra6String(((NrM2x4Nira6Parser2ID*)((NrM2x4Nira6Parser2ID*)(Nr_node)))->Nr_symbol);
+        Nr_String Nry__rc_t3912 = Nrra6String(((NrM2x4Nira6Parser2ID*)((NrM2x4Nira6Parser2ID*)(Nr_node)))->Nr_symbol);
         NrxRelease(Nr_node);
-        return Nry__rc_t3908;
+        return Nry__rc_t3912;
     }
     if ((Nr_node != NULL && NrxIsSubclass(((NrxObject*)Nr_node)->type_info, &Nrti_NrM2x4Nira6Parser12MemberAccess))) {
         Nr_String Nr_basePath = NrM2x4Nira8Analyzer16narrowAccessPath(((NrM2x4Nira6Parser12MemberAccess*)((NrM2x4Nira6Parser12MemberAccess*)(Nr_node)))->Nr_target);
@@ -81368,10 +80811,10 @@ Nr_String NrM2x4Nira8Analyzer16narrowAccessPath(NrM2x4Nira6Parser4Node* Nr_node)
             NrxRelease(Nr_node);
             return NrxConstString("", 0ULL);
         }
-        Nr_String Nry__rc_t3909 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(Nr_basePath, NrxConstString("", 0ULL), false, false), NrxConstString(".", 1ULL), true, false), ((NrM2x4Nira6Parser12MemberAccess*)((NrM2x4Nira6Parser12MemberAccess*)(Nr_node)))->Nr_member, true, false);
+        Nr_String Nry__rc_t3913 = NrxStringConcat2(NrxStringConcat2(NrxStringConcat2(Nr_basePath, NrxConstString("", 0ULL), false, false), NrxConstString(".", 1ULL), true, false), ((NrM2x4Nira6Parser12MemberAccess*)((NrM2x4Nira6Parser12MemberAccess*)(Nr_node)))->Nr_member, true, false);
         Nrrr6String(Nr_basePath);
         NrxRelease(Nr_node);
-        return Nry__rc_t3909;
+        return Nry__rc_t3913;
     }
     NrxRelease(Nr_node);
     return NrxConstString("", 0ULL);
@@ -81383,10 +80826,10 @@ NrM2x4Nira6Parser4Type* NrM2x4Nira8Analyzer12narrowLookup(NrAM2x4Nira8Analyzer10
     Nr_Int Nr_i = (NrAM2x4Nira8Analyzer10NarrowFact_count(Nr_narrowStack) - 1LL);
     while ((Nr_i >= 0LL)) {
         if (NrxStringEq(((NrM2x4Nira8Analyzer10NarrowFact*)NrAM2x4Nira8Analyzer10NarrowFact_get(Nr_narrowStack, Nr_i))->Nr_path, Nr_path)) {
-            NrM2x4Nira6Parser4Type* Nry__rc_t3910 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10NarrowFact*)NrAM2x4Nira8Analyzer10NarrowFact_get(Nr_narrowStack, Nr_i))->Nr_type));
+            NrM2x4Nira6Parser4Type* Nry__rc_t3914 = ((NrM2x4Nira6Parser4Type*)NrxRetain(((NrM2x4Nira8Analyzer10NarrowFact*)NrAM2x4Nira8Analyzer10NarrowFact_get(Nr_narrowStack, Nr_i))->Nr_type));
             Nrrr6String(Nr_path);
             NrrrAM2x4Nira8Analyzer10NarrowFact(Nr_narrowStack);
-            return Nry__rc_t3910;
+            return Nry__rc_t3914;
         }
         Nr_i = (Nr_i - 1LL);
     }
@@ -81406,14 +80849,14 @@ Nr_Bool NrM2x4Nira8Analyzer23narrowBranchAlwaysExits(NrM2x4Nira6Parser4Node* Nr_
         return 1;
     }
     if ((Nr_branch != NULL && NrxIsSubclass(((NrxObject*)Nr_branch)->type_info, &Nrti_NrM2x4Nira6Parser5Block))) {
-        Nr_Bool Nry__rc_t3911 = ((NrAM2x4Nira6Parser4Node_count(((NrM2x4Nira6Parser5Block*)((NrM2x4Nira6Parser5Block*)(Nr_branch)))->Nr_body) > 0LL) && NrM2x4Nira8Analyzer23narrowBranchAlwaysExits(NrAM2x4Nira6Parser4Node_get(((NrM2x4Nira6Parser5Block*)((NrM2x4Nira6Parser5Block*)(Nr_branch)))->Nr_body, (NrAM2x4Nira6Parser4Node_count(((NrM2x4Nira6Parser5Block*)((NrM2x4Nira6Parser5Block*)(Nr_branch)))->Nr_body) - 1LL))));
+        Nr_Bool Nry__rc_t3915 = ((NrAM2x4Nira6Parser4Node_count(((NrM2x4Nira6Parser5Block*)((NrM2x4Nira6Parser5Block*)(Nr_branch)))->Nr_body) > 0LL) && NrM2x4Nira8Analyzer23narrowBranchAlwaysExits(NrAM2x4Nira6Parser4Node_get(((NrM2x4Nira6Parser5Block*)((NrM2x4Nira6Parser5Block*)(Nr_branch)))->Nr_body, (NrAM2x4Nira6Parser4Node_count(((NrM2x4Nira6Parser5Block*)((NrM2x4Nira6Parser5Block*)(Nr_branch)))->Nr_body) - 1LL))));
         NrxRelease(Nr_branch);
-        return Nry__rc_t3911;
+        return Nry__rc_t3915;
     }
     if ((Nr_branch != NULL && NrxIsSubclass(((NrxObject*)Nr_branch)->type_info, &Nrti_NrM2x4Nira6Parser2If))) {
-        Nr_Bool Nry__rc_t3912 = (((((NrM2x4Nira6Parser2If*)((NrM2x4Nira6Parser2If*)(Nr_branch)))->Nr_elseBranch != NULL) && NrM2x4Nira8Analyzer23narrowBranchAlwaysExits(((NrM2x4Nira6Parser2If*)((NrM2x4Nira6Parser2If*)(Nr_branch)))->Nr_thenBranch)) && NrM2x4Nira8Analyzer23narrowBranchAlwaysExits(((NrM2x4Nira6Parser2If*)((NrM2x4Nira6Parser2If*)(Nr_branch)))->Nr_elseBranch));
+        Nr_Bool Nry__rc_t3916 = (((((NrM2x4Nira6Parser2If*)((NrM2x4Nira6Parser2If*)(Nr_branch)))->Nr_elseBranch != NULL) && NrM2x4Nira8Analyzer23narrowBranchAlwaysExits(((NrM2x4Nira6Parser2If*)((NrM2x4Nira6Parser2If*)(Nr_branch)))->Nr_thenBranch)) && NrM2x4Nira8Analyzer23narrowBranchAlwaysExits(((NrM2x4Nira6Parser2If*)((NrM2x4Nira6Parser2If*)(Nr_branch)))->Nr_elseBranch));
         NrxRelease(Nr_branch);
-        return Nry__rc_t3912;
+        return Nry__rc_t3916;
     }
     NrxRelease(Nr_branch);
     return 0;
@@ -81425,51 +80868,51 @@ NrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10Nar
     NrAM2x4Nira8Analyzer10NarrowFact Nr_thenFacts = ((NrAM2x4Nira8Analyzer10NarrowFact){ .heap = NULL });
     NrAM2x4Nira8Analyzer10NarrowFact Nr_elseFacts = ((NrAM2x4Nira8Analyzer10NarrowFact){ .heap = NULL });
     if ((Nr_cond == NULL)) {
-        NrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10NarrowFact Nry__rc_t3913 = (NrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10NarrowFact){ .Nr_thenFacts = NrraAM2x4Nira8Analyzer10NarrowFact(Nr_thenFacts), .Nr_elseFacts = NrraAM2x4Nira8Analyzer10NarrowFact(Nr_elseFacts) };
+        NrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10NarrowFact Nry__rc_t3917 = (NrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10NarrowFact){ .Nr_thenFacts = NrraAM2x4Nira8Analyzer10NarrowFact(Nr_thenFacts), .Nr_elseFacts = NrraAM2x4Nira8Analyzer10NarrowFact(Nr_elseFacts) };
         NrrrAM2x4Nira8Analyzer10NarrowFact(Nr_elseFacts);
         NrrrAM2x4Nira8Analyzer10NarrowFact(Nr_thenFacts);
         NrxRelease(Nr_cond);
         NrxRelease(Nr_ctx);
-        return Nry__rc_t3913;
+        return Nry__rc_t3917;
     }
     if ((Nr_cond != NULL && NrxIsSubclass(((NrxObject*)Nr_cond)->type_info, &Nrti_NrM2x4Nira6Parser9ParenExpr))) {
-        NrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10NarrowFact Nry__rc_t3914 = NrM2x4Nira8Analyzer18narrowExtractFacts(Nr_ctx, ((NrM2x4Nira6Parser9ParenExpr*)((NrM2x4Nira6Parser9ParenExpr*)(Nr_cond)))->Nr_expr);
+        NrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10NarrowFact Nry__rc_t3918 = NrM2x4Nira8Analyzer18narrowExtractFacts(Nr_ctx, ((NrM2x4Nira6Parser9ParenExpr*)((NrM2x4Nira6Parser9ParenExpr*)(Nr_cond)))->Nr_expr);
         NrrrAM2x4Nira8Analyzer10NarrowFact(Nr_elseFacts);
         NrrrAM2x4Nira8Analyzer10NarrowFact(Nr_thenFacts);
         NrxRelease(Nr_cond);
         NrxRelease(Nr_ctx);
-        return Nry__rc_t3914;
+        return Nry__rc_t3918;
     }
     if ((Nr_cond != NULL && NrxIsSubclass(((NrxObject*)Nr_cond)->type_info, &Nrti_NrM2x4Nira6Parser4UnOp))) {
         if ((((NrM2x4Nira6Parser4UnOp*)((NrM2x4Nira6Parser4UnOp*)(Nr_cond)))->Nr_op == NrM2x4Nira6Parser2Op_logicNot)) {
             NrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10NarrowFact Nr_sub = NrM2x4Nira8Analyzer18narrowExtractFacts(Nr_ctx, ((NrM2x4Nira6Parser4UnOp*)((NrM2x4Nira6Parser4UnOp*)(Nr_cond)))->Nr_expr);
-            NrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10NarrowFact Nry__rc_t3915 = (NrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10NarrowFact){ .Nr_thenFacts = NrraAM2x4Nira8Analyzer10NarrowFact((Nr_sub.Nr_elseFacts)), .Nr_elseFacts = NrraAM2x4Nira8Analyzer10NarrowFact((Nr_sub.Nr_thenFacts)) };
+            NrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10NarrowFact Nry__rc_t3919 = (NrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10NarrowFact){ .Nr_thenFacts = NrraAM2x4Nira8Analyzer10NarrowFact((Nr_sub.Nr_elseFacts)), .Nr_elseFacts = NrraAM2x4Nira8Analyzer10NarrowFact((Nr_sub.Nr_thenFacts)) };
             NrrrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10NarrowFact(Nr_sub);
             NrrrAM2x4Nira8Analyzer10NarrowFact(Nr_elseFacts);
             NrrrAM2x4Nira8Analyzer10NarrowFact(Nr_thenFacts);
             NrxRelease(Nr_cond);
             NrxRelease(Nr_ctx);
-            return Nry__rc_t3915;
+            return Nry__rc_t3919;
         }
-        NrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10NarrowFact Nry__rc_t3916 = (NrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10NarrowFact){ .Nr_thenFacts = NrraAM2x4Nira8Analyzer10NarrowFact(Nr_thenFacts), .Nr_elseFacts = NrraAM2x4Nira8Analyzer10NarrowFact(Nr_elseFacts) };
+        NrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10NarrowFact Nry__rc_t3920 = (NrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10NarrowFact){ .Nr_thenFacts = NrraAM2x4Nira8Analyzer10NarrowFact(Nr_thenFacts), .Nr_elseFacts = NrraAM2x4Nira8Analyzer10NarrowFact(Nr_elseFacts) };
         NrrrAM2x4Nira8Analyzer10NarrowFact(Nr_elseFacts);
         NrrrAM2x4Nira8Analyzer10NarrowFact(Nr_thenFacts);
         NrxRelease(Nr_cond);
         NrxRelease(Nr_ctx);
-        return Nry__rc_t3916;
+        return Nry__rc_t3920;
     }
     if ((Nr_cond != NULL && NrxIsSubclass(((NrxObject*)Nr_cond)->type_info, &Nrti_NrM2x4Nira6Parser9TypeCheck))) {
         Nr_String Nr_path = NrM2x4Nira8Analyzer16narrowAccessPath(((NrM2x4Nira6Parser9TypeCheck*)((NrM2x4Nira6Parser9TypeCheck*)(Nr_cond)))->Nr_expr);
         if (((NrxStringCount(Nr_path) > 0LL) && (((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9TypeCheck*)((NrM2x4Nira6Parser9TypeCheck*)(Nr_cond)))->Nr_typeLiteral)->Nr_type != NULL))) {
-            NrM2x4Nira8Analyzer10NarrowFact* Nry__rc_t3917 = NrnM2x4Nira8Analyzer10NarrowFact(Nr_path, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9TypeCheck*)((NrM2x4Nira6Parser9TypeCheck*)(Nr_cond)))->Nr_typeLiteral)->Nr_type, 0, NrxConstString("", 0ULL), NULL);
-            NrAM2x4Nira8Analyzer10NarrowFact_append(NrAM2x4Nira8Analyzer10NarrowFact_uniq(&(Nr_thenFacts)), Nry__rc_t3917);
-            NrxRelease(Nry__rc_t3917);
+            NrM2x4Nira8Analyzer10NarrowFact* Nry__rc_t3921 = NrnM2x4Nira8Analyzer10NarrowFact(Nr_path, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9TypeCheck*)((NrM2x4Nira6Parser9TypeCheck*)(Nr_cond)))->Nr_typeLiteral)->Nr_type, 0, NrxConstString("", 0ULL), NULL);
+            NrAM2x4Nira8Analyzer10NarrowFact_append(NrAM2x4Nira8Analyzer10NarrowFact_uniq(&(Nr_thenFacts)), Nry__rc_t3921);
+            NrxRelease(Nry__rc_t3921);
             if ((((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9TypeCheck*)((NrM2x4Nira6Parser9TypeCheck*)(Nr_cond)))->Nr_expr)->Nr_type != NULL)) {
                 NrM2x4Nira6Parser4Type* Nr_srcC = NrmM2x4Nira8Analyzer15AnalyzerContext_canonicalizeType((NrM2x4Nira8Analyzer15AnalyzerContext*)Nr_ctx, ((NrM2x4Nira6Parser4Node*)((NrM2x4Nira6Parser9TypeCheck*)((NrM2x4Nira6Parser9TypeCheck*)(Nr_cond)))->Nr_expr)->Nr_type, NULL);
                 if (((Nr_srcC != NULL) && (Nr_srcC != NULL && NrxIsSubclass(((NrxObject*)Nr_srcC)->type_info, &Nrti_NrM2x4Nira6Parser9UnionType)))) {
                     NrAM2x4Nira6Parser4Type Nr_remaining = ((NrAM2x4Nira6Parser4Type){ .heap = NULL });
-                    NrAM2x4Nira6Parser4Type Nry__rc_t3918 = NrraAM2x4Nira6Parser4Type(((NrM2x4Nira6Parser9UnionType*)((NrM2x4Nira6Parser9UnionType*)(Nr_srcC)))->Nr_members);
-                    NrAM2x4Nira6Parser4Type NryTmp2083 = Nry__rc_t3918;
+                    NrAM2x4Nira6Parser4Type Nry__rc_t3922 = NrraAM2x4Nira6Parser4Type(((NrM2x4Nira6Parser9UnionType*)((NrM2x4Nira6Parser9UnionType*)(Nr_srcC)))->Nr_members);
+                    NrAM2x4Nira6Parser4Type NryTmp2083 = Nry__rc_t3922;
                     Nr_Int NryTmp2084 = NrAM2x4Nira6Parser4Type_count(NryTmp2083);
                     for (Nr_Int NryTmp2085 = 0; NryTmp2085 < NryTmp2084; NryTmp2085++) {
                         NrM2x4Nira6Parser4Type* Nr_m = ((NrM2x4Nira6Parser4Type*)NrxRetain(NryTmp2083.heap->items[NryTmp2085]));
@@ -81478,18 +80921,18 @@ NrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10Nar
                         }
                         NrxRelease(Nr_m);
                     }
-                    NrrrAM2x4Nira6Parser4Type(Nry__rc_t3918);
+                    NrrrAM2x4Nira6Parser4Type(Nry__rc_t3922);
                     if ((NrAM2x4Nira6Parser4Type_count(Nr_remaining) == 1LL)) {
-                        NrM2x4Nira8Analyzer10NarrowFact* Nry__rc_t3919 = NrnM2x4Nira8Analyzer10NarrowFact(Nr_path, NrAM2x4Nira6Parser4Type_get(Nr_remaining, 0LL), 0, NrxConstString("", 0ULL), NULL);
-                        NrAM2x4Nira8Analyzer10NarrowFact_append(NrAM2x4Nira8Analyzer10NarrowFact_uniq(&(Nr_elseFacts)), Nry__rc_t3919);
-                        NrxRelease(Nry__rc_t3919);
+                        NrM2x4Nira8Analyzer10NarrowFact* Nry__rc_t3923 = NrnM2x4Nira8Analyzer10NarrowFact(Nr_path, NrAM2x4Nira6Parser4Type_get(Nr_remaining, 0LL), 0, NrxConstString("", 0ULL), NULL);
+                        NrAM2x4Nira8Analyzer10NarrowFact_append(NrAM2x4Nira8Analyzer10NarrowFact_uniq(&(Nr_elseFacts)), Nry__rc_t3923);
+                        NrxRelease(Nry__rc_t3923);
                     } else {
                         if (((NrAM2x4Nira6Parser4Type_count(Nr_remaining) > 1LL) && (NrAM2x4Nira6Parser4Type_count(Nr_remaining) < NrAM2x4Nira6Parser4Type_count(((NrM2x4Nira6Parser9UnionType*)((NrM2x4Nira6Parser9UnionType*)(Nr_srcC)))->Nr_members)))) {
-                            NrM2x4Nira6Parser9UnionType* Nry__rc_t3920 = NrnM2x4Nira6Parser9UnionType(Nr_remaining);
-                            NrM2x4Nira8Analyzer10NarrowFact* Nry__rc_t3921 = NrnM2x4Nira8Analyzer10NarrowFact(Nr_path, ((NrM2x4Nira6Parser4Type*)Nry__rc_t3920), 0, NrxConstString("", 0ULL), NULL);
-                            NrAM2x4Nira8Analyzer10NarrowFact_append(NrAM2x4Nira8Analyzer10NarrowFact_uniq(&(Nr_elseFacts)), Nry__rc_t3921);
-                            NrxRelease(Nry__rc_t3921);
-                            NrxRelease(Nry__rc_t3920);
+                            NrM2x4Nira6Parser9UnionType* Nry__rc_t3924 = NrnM2x4Nira6Parser9UnionType(Nr_remaining);
+                            NrM2x4Nira8Analyzer10NarrowFact* Nry__rc_t3925 = NrnM2x4Nira8Analyzer10NarrowFact(Nr_path, ((NrM2x4Nira6Parser4Type*)Nry__rc_t3924), 0, NrxConstString("", 0ULL), NULL);
+                            NrAM2x4Nira8Analyzer10NarrowFact_append(NrAM2x4Nira8Analyzer10NarrowFact_uniq(&(Nr_elseFacts)), Nry__rc_t3925);
+                            NrxRelease(Nry__rc_t3925);
+                            NrxRelease(Nry__rc_t3924);
                         }
                     }
                     NrrrAM2x4Nira6Parser4Type(Nr_remaining);
@@ -81497,88 +80940,88 @@ NrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10Nar
                 NrxRelease(Nr_srcC);
             }
         }
-        NrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10NarrowFact Nry__rc_t3922 = (NrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10NarrowFact){ .Nr_thenFacts = NrraAM2x4Nira8Analyzer10NarrowFact(Nr_thenFacts), .Nr_elseFacts = NrraAM2x4Nira8Analyzer10NarrowFact(Nr_elseFacts) };
+        NrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10NarrowFact Nry__rc_t3926 = (NrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10NarrowFact){ .Nr_thenFacts = NrraAM2x4Nira8Analyzer10NarrowFact(Nr_thenFacts), .Nr_elseFacts = NrraAM2x4Nira8Analyzer10NarrowFact(Nr_elseFacts) };
         Nrrr6String(Nr_path);
         NrrrAM2x4Nira8Analyzer10NarrowFact(Nr_elseFacts);
         NrrrAM2x4Nira8Analyzer10NarrowFact(Nr_thenFacts);
         NrxRelease(Nr_cond);
         NrxRelease(Nr_ctx);
-        return Nry__rc_t3922;
+        return Nry__rc_t3926;
     }
     if ((Nr_cond != NULL && NrxIsSubclass(((NrxObject*)Nr_cond)->type_info, &Nrti_NrM2x4Nira6Parser5BinOp))) {
         if ((((NrM2x4Nira6Parser5BinOp*)((NrM2x4Nira6Parser5BinOp*)(Nr_cond)))->Nr_op == NrM2x4Nira6Parser2Op_logicAnd)) {
             NrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10NarrowFact Nr_l = NrM2x4Nira8Analyzer18narrowExtractFacts(Nr_ctx, ((NrM2x4Nira6Parser5BinOp*)((NrM2x4Nira6Parser5BinOp*)(Nr_cond)))->Nr_left);
             NrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10NarrowFact Nr_r = NrM2x4Nira8Analyzer18narrowExtractFacts(Nr_ctx, ((NrM2x4Nira6Parser5BinOp*)((NrM2x4Nira6Parser5BinOp*)(Nr_cond)))->Nr_right);
-            NrAM2x4Nira8Analyzer10NarrowFact Nry__rc_t3923 = NrraAM2x4Nira8Analyzer10NarrowFact((Nr_l.Nr_thenFacts));
-            NrAM2x4Nira8Analyzer10NarrowFact NryTmp2086 = Nry__rc_t3923;
+            NrAM2x4Nira8Analyzer10NarrowFact Nry__rc_t3927 = NrraAM2x4Nira8Analyzer10NarrowFact((Nr_l.Nr_thenFacts));
+            NrAM2x4Nira8Analyzer10NarrowFact NryTmp2086 = Nry__rc_t3927;
             Nr_Int NryTmp2087 = NrAM2x4Nira8Analyzer10NarrowFact_count(NryTmp2086);
             for (Nr_Int NryTmp2088 = 0; NryTmp2088 < NryTmp2087; NryTmp2088++) {
                 NrM2x4Nira8Analyzer10NarrowFact* Nr_f = ((NrM2x4Nira8Analyzer10NarrowFact*)NrxRetain(NryTmp2086.heap->items[NryTmp2088]));
                 NrAM2x4Nira8Analyzer10NarrowFact_append(NrAM2x4Nira8Analyzer10NarrowFact_uniq(&(Nr_thenFacts)), Nr_f);
                 NrxRelease(Nr_f);
             }
-            NrrrAM2x4Nira8Analyzer10NarrowFact(Nry__rc_t3923);
-            NrAM2x4Nira8Analyzer10NarrowFact Nry__rc_t3924 = NrraAM2x4Nira8Analyzer10NarrowFact((Nr_r.Nr_thenFacts));
-            NrAM2x4Nira8Analyzer10NarrowFact NryTmp2089 = Nry__rc_t3924;
+            NrrrAM2x4Nira8Analyzer10NarrowFact(Nry__rc_t3927);
+            NrAM2x4Nira8Analyzer10NarrowFact Nry__rc_t3928 = NrraAM2x4Nira8Analyzer10NarrowFact((Nr_r.Nr_thenFacts));
+            NrAM2x4Nira8Analyzer10NarrowFact NryTmp2089 = Nry__rc_t3928;
             Nr_Int NryTmp2090 = NrAM2x4Nira8Analyzer10NarrowFact_count(NryTmp2089);
             for (Nr_Int NryTmp2091 = 0; NryTmp2091 < NryTmp2090; NryTmp2091++) {
                 NrM2x4Nira8Analyzer10NarrowFact* Nr_f = ((NrM2x4Nira8Analyzer10NarrowFact*)NrxRetain(NryTmp2089.heap->items[NryTmp2091]));
                 NrAM2x4Nira8Analyzer10NarrowFact_append(NrAM2x4Nira8Analyzer10NarrowFact_uniq(&(Nr_thenFacts)), Nr_f);
                 NrxRelease(Nr_f);
             }
-            NrrrAM2x4Nira8Analyzer10NarrowFact(Nry__rc_t3924);
-            NrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10NarrowFact Nry__rc_t3925 = (NrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10NarrowFact){ .Nr_thenFacts = NrraAM2x4Nira8Analyzer10NarrowFact(Nr_thenFacts), .Nr_elseFacts = NrraAM2x4Nira8Analyzer10NarrowFact(Nr_elseFacts) };
+            NrrrAM2x4Nira8Analyzer10NarrowFact(Nry__rc_t3928);
+            NrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10NarrowFact Nry__rc_t3929 = (NrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10NarrowFact){ .Nr_thenFacts = NrraAM2x4Nira8Analyzer10NarrowFact(Nr_thenFacts), .Nr_elseFacts = NrraAM2x4Nira8Analyzer10NarrowFact(Nr_elseFacts) };
             NrrrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10NarrowFact(Nr_r);
             NrrrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10NarrowFact(Nr_l);
             NrrrAM2x4Nira8Analyzer10NarrowFact(Nr_elseFacts);
             NrrrAM2x4Nira8Analyzer10NarrowFact(Nr_thenFacts);
             NrxRelease(Nr_cond);
             NrxRelease(Nr_ctx);
-            return Nry__rc_t3925;
+            return Nry__rc_t3929;
         }
         if ((((NrM2x4Nira6Parser5BinOp*)((NrM2x4Nira6Parser5BinOp*)(Nr_cond)))->Nr_op == NrM2x4Nira6Parser2Op_logicOr)) {
             NrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10NarrowFact Nr_l = NrM2x4Nira8Analyzer18narrowExtractFacts(Nr_ctx, ((NrM2x4Nira6Parser5BinOp*)((NrM2x4Nira6Parser5BinOp*)(Nr_cond)))->Nr_left);
             NrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10NarrowFact Nr_r = NrM2x4Nira8Analyzer18narrowExtractFacts(Nr_ctx, ((NrM2x4Nira6Parser5BinOp*)((NrM2x4Nira6Parser5BinOp*)(Nr_cond)))->Nr_right);
-            NrAM2x4Nira8Analyzer10NarrowFact Nry__rc_t3926 = NrraAM2x4Nira8Analyzer10NarrowFact((Nr_l.Nr_elseFacts));
-            NrAM2x4Nira8Analyzer10NarrowFact NryTmp2092 = Nry__rc_t3926;
+            NrAM2x4Nira8Analyzer10NarrowFact Nry__rc_t3930 = NrraAM2x4Nira8Analyzer10NarrowFact((Nr_l.Nr_elseFacts));
+            NrAM2x4Nira8Analyzer10NarrowFact NryTmp2092 = Nry__rc_t3930;
             Nr_Int NryTmp2093 = NrAM2x4Nira8Analyzer10NarrowFact_count(NryTmp2092);
             for (Nr_Int NryTmp2094 = 0; NryTmp2094 < NryTmp2093; NryTmp2094++) {
                 NrM2x4Nira8Analyzer10NarrowFact* Nr_f = ((NrM2x4Nira8Analyzer10NarrowFact*)NrxRetain(NryTmp2092.heap->items[NryTmp2094]));
                 NrAM2x4Nira8Analyzer10NarrowFact_append(NrAM2x4Nira8Analyzer10NarrowFact_uniq(&(Nr_elseFacts)), Nr_f);
                 NrxRelease(Nr_f);
             }
-            NrrrAM2x4Nira8Analyzer10NarrowFact(Nry__rc_t3926);
-            NrAM2x4Nira8Analyzer10NarrowFact Nry__rc_t3927 = NrraAM2x4Nira8Analyzer10NarrowFact((Nr_r.Nr_elseFacts));
-            NrAM2x4Nira8Analyzer10NarrowFact NryTmp2095 = Nry__rc_t3927;
+            NrrrAM2x4Nira8Analyzer10NarrowFact(Nry__rc_t3930);
+            NrAM2x4Nira8Analyzer10NarrowFact Nry__rc_t3931 = NrraAM2x4Nira8Analyzer10NarrowFact((Nr_r.Nr_elseFacts));
+            NrAM2x4Nira8Analyzer10NarrowFact NryTmp2095 = Nry__rc_t3931;
             Nr_Int NryTmp2096 = NrAM2x4Nira8Analyzer10NarrowFact_count(NryTmp2095);
             for (Nr_Int NryTmp2097 = 0; NryTmp2097 < NryTmp2096; NryTmp2097++) {
                 NrM2x4Nira8Analyzer10NarrowFact* Nr_f = ((NrM2x4Nira8Analyzer10NarrowFact*)NrxRetain(NryTmp2095.heap->items[NryTmp2097]));
                 NrAM2x4Nira8Analyzer10NarrowFact_append(NrAM2x4Nira8Analyzer10NarrowFact_uniq(&(Nr_elseFacts)), Nr_f);
                 NrxRelease(Nr_f);
             }
-            NrrrAM2x4Nira8Analyzer10NarrowFact(Nry__rc_t3927);
-            NrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10NarrowFact Nry__rc_t3928 = (NrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10NarrowFact){ .Nr_thenFacts = NrraAM2x4Nira8Analyzer10NarrowFact(Nr_thenFacts), .Nr_elseFacts = NrraAM2x4Nira8Analyzer10NarrowFact(Nr_elseFacts) };
+            NrrrAM2x4Nira8Analyzer10NarrowFact(Nry__rc_t3931);
+            NrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10NarrowFact Nry__rc_t3932 = (NrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10NarrowFact){ .Nr_thenFacts = NrraAM2x4Nira8Analyzer10NarrowFact(Nr_thenFacts), .Nr_elseFacts = NrraAM2x4Nira8Analyzer10NarrowFact(Nr_elseFacts) };
             NrrrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10NarrowFact(Nr_r);
             NrrrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10NarrowFact(Nr_l);
             NrrrAM2x4Nira8Analyzer10NarrowFact(Nr_elseFacts);
             NrrrAM2x4Nira8Analyzer10NarrowFact(Nr_thenFacts);
             NrxRelease(Nr_cond);
             NrxRelease(Nr_ctx);
-            return Nry__rc_t3928;
+            return Nry__rc_t3932;
         }
         if (((((NrM2x4Nira6Parser5BinOp*)((NrM2x4Nira6Parser5BinOp*)(Nr_cond)))->Nr_op == NrM2x4Nira6Parser2Op_notEqual) || (((NrM2x4Nira6Parser5BinOp*)((NrM2x4Nira6Parser5BinOp*)(Nr_cond)))->Nr_op == NrM2x4Nira6Parser2Op_equal))) {
             NrM2x4Nira6Parser4Node* Nr_exprSide = NULL;
             Nr_Bool Nr_isNullCheck = 0;
             if ((((NrM2x4Nira6Parser5BinOp*)((NrM2x4Nira6Parser5BinOp*)(Nr_cond)))->Nr_right != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira6Parser5BinOp*)((NrM2x4Nira6Parser5BinOp*)(Nr_cond)))->Nr_right)->type_info, &Nrti_NrM2x4Nira6Parser11NullLiteral))) {
-                NrM2x4Nira6Parser4Node* Nry__rc_t3929 = ((NrM2x4Nira6Parser4Node*)NrxRetain(((NrM2x4Nira6Parser5BinOp*)((NrM2x4Nira6Parser5BinOp*)(Nr_cond)))->Nr_left));
+                NrM2x4Nira6Parser4Node* Nry__rc_t3933 = ((NrM2x4Nira6Parser4Node*)NrxRetain(((NrM2x4Nira6Parser5BinOp*)((NrM2x4Nira6Parser5BinOp*)(Nr_cond)))->Nr_left));
                 NrxRelease(Nr_exprSide);
-                Nr_exprSide = Nry__rc_t3929;
+                Nr_exprSide = Nry__rc_t3933;
                 Nr_isNullCheck = 1;
             } else {
                 if ((((NrM2x4Nira6Parser5BinOp*)((NrM2x4Nira6Parser5BinOp*)(Nr_cond)))->Nr_left != NULL && NrxIsSubclass(((NrxObject*)((NrM2x4Nira6Parser5BinOp*)((NrM2x4Nira6Parser5BinOp*)(Nr_cond)))->Nr_left)->type_info, &Nrti_NrM2x4Nira6Parser11NullLiteral))) {
-                    NrM2x4Nira6Parser4Node* Nry__rc_t3930 = ((NrM2x4Nira6Parser4Node*)NrxRetain(((NrM2x4Nira6Parser5BinOp*)((NrM2x4Nira6Parser5BinOp*)(Nr_cond)))->Nr_right));
+                    NrM2x4Nira6Parser4Node* Nry__rc_t3934 = ((NrM2x4Nira6Parser4Node*)NrxRetain(((NrM2x4Nira6Parser5BinOp*)((NrM2x4Nira6Parser5BinOp*)(Nr_cond)))->Nr_right));
                     NrxRelease(Nr_exprSide);
-                    Nr_exprSide = Nry__rc_t3930;
+                    Nr_exprSide = Nry__rc_t3934;
                     Nr_isNullCheck = 1;
                 }
             }
@@ -81590,13 +81033,13 @@ NrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10Nar
                     if ((Nr_unwrapped != NULL)) {
                         NrM2x4Nira6Parser5BinOp* Nr_srcBo = (Nr_isWeak ? ((NrM2x4Nira6Parser5BinOp*)((((NrM2x4Nira6Parser5BinOp*)NrxRetain(((NrM2x4Nira6Parser5BinOp*)(Nr_cond))))))) : ((NrM2x4Nira6Parser5BinOp*)(NULL)));
                         if ((((NrM2x4Nira6Parser5BinOp*)((NrM2x4Nira6Parser5BinOp*)(Nr_cond)))->Nr_op == NrM2x4Nira6Parser2Op_notEqual)) {
-                            NrM2x4Nira8Analyzer10NarrowFact* Nry__rc_t3931 = NrnM2x4Nira8Analyzer10NarrowFact(Nr_path, Nr_unwrapped, Nr_isWeak, NrxConstString("", 0ULL), Nr_srcBo);
-                            NrAM2x4Nira8Analyzer10NarrowFact_append(NrAM2x4Nira8Analyzer10NarrowFact_uniq(&(Nr_thenFacts)), Nry__rc_t3931);
-                            NrxRelease(Nry__rc_t3931);
+                            NrM2x4Nira8Analyzer10NarrowFact* Nry__rc_t3935 = NrnM2x4Nira8Analyzer10NarrowFact(Nr_path, Nr_unwrapped, Nr_isWeak, NrxConstString("", 0ULL), Nr_srcBo);
+                            NrAM2x4Nira8Analyzer10NarrowFact_append(NrAM2x4Nira8Analyzer10NarrowFact_uniq(&(Nr_thenFacts)), Nry__rc_t3935);
+                            NrxRelease(Nry__rc_t3935);
                         } else {
-                            NrM2x4Nira8Analyzer10NarrowFact* Nry__rc_t3932 = NrnM2x4Nira8Analyzer10NarrowFact(Nr_path, Nr_unwrapped, Nr_isWeak, NrxConstString("", 0ULL), Nr_srcBo);
-                            NrAM2x4Nira8Analyzer10NarrowFact_append(NrAM2x4Nira8Analyzer10NarrowFact_uniq(&(Nr_elseFacts)), Nry__rc_t3932);
-                            NrxRelease(Nry__rc_t3932);
+                            NrM2x4Nira8Analyzer10NarrowFact* Nry__rc_t3936 = NrnM2x4Nira8Analyzer10NarrowFact(Nr_path, Nr_unwrapped, Nr_isWeak, NrxConstString("", 0ULL), Nr_srcBo);
+                            NrAM2x4Nira8Analyzer10NarrowFact_append(NrAM2x4Nira8Analyzer10NarrowFact_uniq(&(Nr_elseFacts)), Nry__rc_t3936);
+                            NrxRelease(Nry__rc_t3936);
                         }
                         NrxRelease(Nr_srcBo);
                     }
@@ -81607,12 +81050,12 @@ NrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10Nar
             NrxRelease(Nr_exprSide);
         }
     }
-    NrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10NarrowFact Nry__rc_t3933 = (NrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10NarrowFact){ .Nr_thenFacts = NrraAM2x4Nira8Analyzer10NarrowFact(Nr_thenFacts), .Nr_elseFacts = NrraAM2x4Nira8Analyzer10NarrowFact(Nr_elseFacts) };
+    NrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10NarrowFact Nry__rc_t3937 = (NrT2xN9thenFactsAM2x4Nira8Analyzer10NarrowFactN9elseFactsAM2x4Nira8Analyzer10NarrowFact){ .Nr_thenFacts = NrraAM2x4Nira8Analyzer10NarrowFact(Nr_thenFacts), .Nr_elseFacts = NrraAM2x4Nira8Analyzer10NarrowFact(Nr_elseFacts) };
     NrrrAM2x4Nira8Analyzer10NarrowFact(Nr_elseFacts);
     NrrrAM2x4Nira8Analyzer10NarrowFact(Nr_thenFacts);
     NrxRelease(Nr_cond);
     NrxRelease(Nr_ctx);
-    return Nry__rc_t3933;
+    return Nry__rc_t3937;
 }
 
 Nr_String NrM2x4Nira7Package11toKebabCase(Nr_String Nr_name) {
